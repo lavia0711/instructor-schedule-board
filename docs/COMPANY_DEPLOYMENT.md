@@ -86,12 +86,12 @@ Supabase Dashboard에서 다음을 설정합니다.
 - Site URL: 최종 회사 서비스 URL
 - Redirect URL: `http://localhost:3000`, `http://127.0.0.1:3000`, 최종 회사 서비스 URL
 
-첫 사용자는 Dashboard의 Authentication 메뉴에서 회사 관리자가 직접 생성합니다. 생성 후 SQL Editor에서 전체 관리자로 지정합니다.
+첫 사용자는 Dashboard의 Authentication 메뉴에서 회사 관리자가 직접 생성합니다. 로그인 아이디는 `아이디@auth.newaileaders.co.kr` 내부 주소로 변환하며, 이 주소는 실제 이메일 발송에 사용하지 않습니다. 생성 후 SQL Editor에서 전체 관리자로 지정합니다.
 
 ```sql
 update public.profiles
 set role = 'admin', instructor_name = null
-where email = 'admin@company.com';
+where email = 'aileaders@auth.newaileaders.co.kr';
 ```
 
 ### RLS 검증

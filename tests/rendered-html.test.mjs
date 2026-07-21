@@ -32,7 +32,7 @@ test("server-renders the instructor schedule board entry screen", async () => {
   assert.match(html, /강사 일정 보드/);
   assert.match(
     html,
-    /회사에서 발급받은 계정으로 로그인하세요|엑셀 가져오기/,
+    /회사에서 발급받은 아이디로 로그인하세요|엑셀 가져오기/,
   );
   assert.doesNotMatch(html, /Your site is taking shape|Codex is working/);
 });

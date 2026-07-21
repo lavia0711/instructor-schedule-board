@@ -22,11 +22,11 @@ export function formatAuthError(
   }
 
   if (normalized.includes("invalid login credentials")) {
-    return "이메일 또는 비밀번호가 올바르지 않습니다.";
+    return "아이디 또는 비밀번호가 올바르지 않습니다.";
   }
 
   if (normalized.includes("email not confirmed")) {
-    return "이메일 인증이 완료되지 않은 계정입니다.";
+    return "사용할 수 없는 계정입니다. 전체 관리자에게 문의하세요.";
   }
 
   return message || fallback;

@@ -49,35 +49,46 @@ http://localhost:3000
 https://your-company-app.example.com
 ```
 
-## 4. 최초 전체 관리자 지정
+## 4. 로그인 아이디 규칙
 
-Dashboard의 **Authentication → Users**에서 첫 사용자를 만든 뒤 SQL Editor에서 해당 사용자를 전체 관리자로 지정합니다.
+앱 사용자는 이메일 주소 대신 회사가 발급한 아이디를 입력합니다. 앱은 로그인할 때 아이디를 소문자로 정규화하고 다음 내부 Auth 주소로 변환합니다.
+
+```text
+aileaders -> aileaders@auth.newaileaders.co.kr
+instructor_01 -> instructor_01@auth.newaileaders.co.kr
+```
+
+아이디는 영문 소문자 또는 숫자로 시작하는 3~32자의 영문, 숫자, 점, 밑줄, 하이픈만 사용합니다. 내부 주소는 Supabase Auth 식별자일 뿐 실제 이메일 발송에 사용하지 않으며 로그인 화면에도 노출하지 않습니다.
+
+## 5. 최초 전체 관리자 지정
+
+Dashboard의 **Authentication → Users**에서 내부 Auth 주소로 첫 사용자를 만들고 이메일 확인을 완료 상태로 지정합니다. 그다음 SQL Editor에서 해당 사용자를 전체 관리자로 지정합니다.
 
 ```sql
 update public.profiles
 set role = 'admin', instructor_name = null
-where email = 'admin@company.com';
+where email = 'aileaders@auth.newaileaders.co.kr';
 ```
 
 앱에 로그인한 전체 관리자는 엑셀 가져오기, 전체 일정 수정, 강사 색상·순서와 공용 설정 변경을 할 수 있습니다.
 
-## 5. 강사 계정 연결
+## 6. 강사 계정 연결
 
-먼저 관리자가 엑셀 일정을 가져오면 엑셀의 강사명이 `instructors`에 등록됩니다. 그다음 Dashboard에서 강사 사용자를 만든 뒤 SQL Editor에서 계정과 강사명을 연결합니다.
+먼저 관리자가 엑셀 일정을 가져오면 엑셀의 강사명이 `instructors`에 등록됩니다. 그다음 Dashboard에서 강사 아이디를 내부 Auth 주소로 변환해 사용자를 만든 뒤 SQL Editor에서 계정과 강사명을 연결합니다.
 
 ```sql
 update public.profiles
 set role = 'instructor', instructor_name = '문건우'
-where email = 'instructor@company.com';
+where email = 'instructor_01@auth.newaileaders.co.kr';
 ```
 
 강사 계정은 전체 일정을 조회할 수 있지만 자신의 일정만 등록·수정할 수 있습니다. 강사가 앱에서 자신의 일정을 삭제하면 실제 삭제 대신 취소 상태로 바뀝니다.
 
-## 6. 기존 로컬 데이터
+## 7. 기존 로컬 데이터
 
 Supabase 연결 이후 서버 데이터가 원본이 됩니다. 기존 브라우저 `localStorage` 데이터는 자동 업로드하지 않습니다. 중복 반영을 막기 위한 동작이며, 기존 일정을 서버로 옮길 때는 표준 엑셀 파일을 관리자로 다시 가져오면 됩니다.
 
-## 7. 회사의 독립 저장소에서 사용하기
+## 8. 회사의 독립 저장소에서 사용하기
 
 공개 포트폴리오 저장소를 회사에서 비공개로 운영할 때는 Fork 대신 회사 조직의 독립된 비공개 저장소로 복제합니다. 상세한 GitHub 인수, CI와 Cloudflare 배포 절차는 [회사 운영 환경 인수 및 배포](COMPANY_DEPLOYMENT.md)를 따릅니다.
 

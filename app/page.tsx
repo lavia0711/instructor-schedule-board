@@ -69,6 +69,7 @@ import type {
   UserProfile,
 } from "@/lib/schedule-types";
 import { formatAuthError } from "@/lib/auth-error";
+import { loginIdToEmail } from "@/lib/auth-identity";
 import { cascadeCancelledLectureAssistants } from "@/lib/schedule-cancellation";
 import {
   instructorDeletionImpact,
@@ -624,7 +625,7 @@ export default function Home() {
   const [currentProfile, setCurrentProfile] = useState<UserProfile | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState("");
-  const [loginEmail, setLoginEmail] = useState("");
+  const [loginId, setLoginId] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoginLoading, setIsLoginLoading] = useState(false);
@@ -2066,7 +2067,7 @@ export default function Home() {
     setLoginError("");
     try {
       const { error } = await client.auth.signInWithPassword({
-        email: loginEmail.trim(),
+        email: loginIdToEmail(loginId),
         password: loginPassword,
       });
       if (error) {
@@ -2092,11 +2093,11 @@ export default function Home() {
     return (
       <AuthScreen
         ready={authReady}
-        email={loginEmail}
+        loginId={loginId}
         password={loginPassword}
         error={loginError}
         loading={isLoginLoading}
-        onEmailChange={setLoginEmail}
+        onLoginIdChange={setLoginId}
         onPasswordChange={setLoginPassword}
         onSubmit={handleLogin}
       />
@@ -3321,20 +3322,20 @@ export default function Home() {
 
 function AuthScreen({
   ready,
-  email,
+  loginId,
   password,
   error,
   loading,
-  onEmailChange,
+  onLoginIdChange,
   onPasswordChange,
   onSubmit,
 }: {
   ready: boolean;
-  email: string;
+  loginId: string;
   password: string;
   error: string;
   loading: boolean;
-  onEmailChange: (value: string) => void;
+  onLoginIdChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
 }) {
@@ -3347,7 +3348,7 @@ function AuthScreen({
         <div className="auth-heading">
           <span>사내 통합 스케줄</span>
           <h1>강사 일정 보드</h1>
-          <p>회사에서 발급받은 계정으로 로그인하세요.</p>
+          <p>회사에서 발급받은 아이디로 로그인하세요.</p>
         </div>
 
         {!ready ? (
@@ -3358,14 +3359,16 @@ function AuthScreen({
         ) : (
           <form className="auth-form" onSubmit={onSubmit}>
             <label>
-              <span>이메일</span>
+              <span>아이디</span>
               <input
-                type="email"
-                autoComplete="email"
-                value={email}
-                placeholder="name@company.com"
+                type="text"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={loginId}
+                placeholder="aileaders"
                 required
-                onChange={(event) => onEmailChange(event.target.value)}
+                onChange={(event) => onLoginIdChange(event.target.value)}
               />
             </label>
             <label>
