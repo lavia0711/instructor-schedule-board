@@ -45,6 +45,7 @@ import {
   LogOut,
   MapPin,
   Palette,
+  Pencil,
   Plus,
   Search,
   ShieldCheck,
@@ -94,6 +95,10 @@ import {
   type CalendarView,
 } from "@/lib/calendar-responsive";
 import {
+  schedulesForDate,
+  scheduleTimeLabel,
+} from "@/lib/schedule-presentation";
+import {
   assignedAssistantNames,
   assistantDraftFromLecture,
   assistantAssignmentStatus,
@@ -121,6 +126,11 @@ import {
 } from "@/lib/supabase/schedule-repository";
 
 type RoleKey = "admin" | `instructor:${string}`;
+
+type DayAgendaSelection = {
+  date: string;
+  suggestedStartTime?: string;
+};
 
 type ImportAction = "new" | "update" | "unchanged" | "error";
 
@@ -201,6 +211,15 @@ function isoFromLocalDate(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+function koreanDateLabel(date: string) {
+  return new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    weekday: "long",
+  }).format(new Date(`${date}T12:00:00`));
 }
 
 function currentWeekRange(dateIso: string) {
@@ -600,6 +619,8 @@ export default function Home() {
   >([...FILTERABLE_ASSISTANT_STATUSES]);
   const [editorSchedule, setEditorSchedule] = useState<Schedule | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
+  const [dayAgenda, setDayAgenda] = useState<DayAgendaSelection | null>(null);
+  const [detailScheduleId, setDetailScheduleId] = useState<string | null>(null);
   const [isBulkSelectionMode, setIsBulkSelectionMode] = useState(false);
   const [bulkSelectedDates, setBulkSelectedDates] = useState<string[]>([]);
   const [bulkSelectedScheduleIds, setBulkSelectedScheduleIds] = useState<
@@ -629,6 +650,10 @@ export default function Home() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
   const [isLoginLoading, setIsLoginLoading] = useState(false);
+  const hasOpenScheduleDetail = Boolean(
+    detailScheduleId &&
+      schedules.some((schedule) => schedule.id === detailScheduleId),
+  );
   const dragSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -662,11 +687,36 @@ export default function Home() {
   }, [calendarView, isMobileLayout]);
 
   useEffect(() => {
-    if (!isMobileFiltersOpen && !isEditorOpen && !isImportOpen) return;
+    if (
+      !isMobileFiltersOpen &&
+      !isEditorOpen &&
+      !isImportOpen &&
+      !dayAgenda &&
+      !hasOpenScheduleDetail
+    ) {
+      return;
+    }
     const previousOverflow = document.body.style.overflow;
     const previousRootOverflow = document.documentElement.style.overflow;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileFiltersOpenWithMotion(false);
+      if (event.key !== "Escape") return;
+      if (isEditorOpen) {
+        setIsEditorOpen(false);
+        return;
+      }
+      if (isImportOpen) {
+        setIsImportOpen(false);
+        return;
+      }
+      if (hasOpenScheduleDetail) {
+        setDetailScheduleId(null);
+        return;
+      }
+      if (dayAgenda) {
+        setDayAgenda(null);
+        return;
+      }
+      setMobileFiltersOpenWithMotion(false);
     };
     document.body.style.overflow = "hidden";
     document.documentElement.style.overflow = "hidden";
@@ -677,6 +727,8 @@ export default function Home() {
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [
+    dayAgenda,
+    hasOpenScheduleDetail,
     isEditorOpen,
     isImportOpen,
     isMobileFiltersOpen,
@@ -1168,6 +1220,26 @@ export default function Home() {
     [filteredSchedules],
   );
 
+  const dayAgendaSchedules = useMemo(
+    () =>
+      dayAgenda
+        ? schedulesForDate(
+            filteredSchedules,
+            dayAgenda.date,
+            instructors,
+          )
+        : [],
+    [dayAgenda, filteredSchedules, instructors],
+  );
+
+  const detailSchedule = useMemo(
+    () =>
+      detailScheduleId
+        ? schedules.find((schedule) => schedule.id === detailScheduleId) || null
+        : null,
+    [detailScheduleId, schedules],
+  );
+
   const calendarEvents = useMemo<EventInput[]>(
     () =>
       groupedCalendarSchedules.map((schedule) => {
@@ -1231,17 +1303,14 @@ export default function Home() {
     ],
   );
 
-  const todaySchedules = filteredSchedules
-    .filter(
+  const todaySchedules = schedulesForDate(
+    filteredSchedules,
+    TODAY,
+    instructors,
+  ).filter(
       (item) =>
-        item.date === TODAY &&
         item.kind !== "off" &&
         item.status !== "cancelled",
-    )
-    .sort((a, b) =>
-      `${a.date}|${a.startTime || ""}`.localeCompare(
-        `${b.date}|${b.startTime || ""}`,
-      ),
     );
   const weekRange = currentWeekRange(TODAY);
   const weekCount = filteredSchedules.filter(
@@ -1254,15 +1323,11 @@ export default function Home() {
 
   const mobileSelectedSchedules = useMemo(
     () =>
-      groupedCalendarSchedules
-        .filter((schedule) => schedule.date === mobileSelectedDate)
-        .sort((a, b) => {
-          const timeOrder = (a.startTime || "99:99").localeCompare(
-            b.startTime || "99:99",
-          );
-          if (timeOrder !== 0) return timeOrder;
-          return instructors.indexOf(a.instructor) - instructors.indexOf(b.instructor);
-        }),
+      schedulesForDate(
+        groupedCalendarSchedules,
+        mobileSelectedDate,
+        instructors,
+      ),
     [groupedCalendarSchedules, instructors, mobileSelectedDate],
   );
 
@@ -1343,6 +1408,9 @@ export default function Home() {
       setIsEditorOpen(false);
       setEditorSchedule(null);
     }
+    if (detailScheduleId && deletedIds.has(detailScheduleId)) {
+      setDetailScheduleId(null);
+    }
   }
 
   function openNewSchedule(date = TODAY, startTime?: string) {
@@ -1350,6 +1418,8 @@ export default function Home() {
       activeInstructor ||
       (instructorFilter !== "all" ? instructorFilter : instructors[0] || "");
     const schedule = emptySchedule(date, preferredInstructor);
+    setDayAgenda(null);
+    setDetailScheduleId(null);
     setEditorSchedule(
       startTime
         ? {
@@ -1365,6 +1435,20 @@ export default function Home() {
     setBulkSelectedScheduleIds([]);
     setBulkEditorDates(null);
     setIsEditorOpen(true);
+  }
+
+  function openExistingScheduleEditor(schedule: Schedule) {
+    setDayAgenda(null);
+    setDetailScheduleId(null);
+    setEditorSchedule(schedule);
+    setBulkEditorDates(null);
+    setIsEditorOpen(true);
+  }
+
+  function openDayScheduleAgenda(date: string, suggestedStartTime?: string) {
+    setMobileSelectedDate(date);
+    setDetailScheduleId(null);
+    setDayAgenda({ date, suggestedStartTime });
   }
 
   function openScheduleForVisibleDate() {
@@ -1423,9 +1507,8 @@ export default function Home() {
       }
       return;
     }
-    setEditorSchedule(schedule);
-    setBulkEditorDates(null);
-    setIsEditorOpen(true);
+    setDayAgenda(null);
+    setDetailScheduleId(schedule.id);
   }
 
   function openAssistantForLecture(lecture: Schedule) {
@@ -1439,6 +1522,8 @@ export default function Home() {
       instructors.find((instructor) => instructor !== lecture.instructor) ||
       activeInstructor ||
       lecture.instructor;
+    setDayAgenda(null);
+    setDetailScheduleId(null);
     setEditorSchedule(
       assistantDraftFromLecture(lecture, preferredInstructor),
     );
@@ -1452,16 +1537,13 @@ export default function Home() {
   }
 
   function handleDateClick(info: DateClickArg) {
+    const date = info.dateStr.slice(0, 10);
     if (isBulkSelectionMode) {
-      toggleBulkDate(info.dateStr.slice(0, 10));
+      toggleBulkDate(date);
       return;
     }
-    if (isMobileLayout && calendarView === "dayGridMonth") {
-      setMobileSelectedDate(info.dateStr.slice(0, 10));
-      return;
-    }
-    openNewSchedule(
-      info.dateStr.slice(0, 10),
+    openDayScheduleAgenda(
+      date,
       info.allDay ? undefined : timeFromLocalDate(info.date),
     );
   }
@@ -2463,11 +2545,7 @@ export default function Home() {
               todaySchedules.slice(0, 3).map((schedule) => (
                 <button
                   key={schedule.id}
-                  onClick={() => {
-                    setEditorSchedule(schedule);
-                    setBulkEditorDates(null);
-                    setIsEditorOpen(true);
-                  }}
+                  onClick={() => handleScheduleClick(schedule)}
                 >
                   <span
                     style={{
@@ -3063,6 +3141,38 @@ export default function Home() {
         </nav>
       </section>
 
+      {dayAgenda && !detailSchedule && (
+        <DayScheduleDrawer
+          date={dayAgenda.date}
+          schedules={dayAgendaSchedules}
+          allSchedules={schedules}
+          instructorColors={instructorColors}
+          kindColors={kindColors}
+          onClose={() => setDayAgenda(null)}
+          onCreate={() =>
+            openNewSchedule(dayAgenda.date, dayAgenda.suggestedStartTime)
+          }
+          onSelect={(schedule) => setDetailScheduleId(schedule.id)}
+        />
+      )}
+
+      {detailSchedule && (
+        <ScheduleDetailDrawer
+          schedule={detailSchedule}
+          allSchedules={schedules}
+          instructorColors={instructorColors}
+          kindColors={kindColors}
+          canEdit={canEdit(detailSchedule)}
+          canGoBack={Boolean(dayAgenda)}
+          onBack={() => setDetailScheduleId(null)}
+          onClose={() => {
+            setDetailScheduleId(null);
+            setDayAgenda(null);
+          }}
+          onEdit={() => openExistingScheduleEditor(detailSchedule)}
+        />
+      )}
+
       {isEditorOpen && editorSchedule && (
         <ScheduleEditor
           key={`${editorSchedule.id || "new"}-${editorSchedule.date}`}
@@ -3480,6 +3590,353 @@ function SortableInstructorColorRow({
           <Trash2 size={16} />
         </button>
       )}
+    </div>
+  );
+}
+
+function DayScheduleDrawer({
+  date,
+  schedules,
+  allSchedules,
+  instructorColors,
+  kindColors,
+  onClose,
+  onCreate,
+  onSelect,
+}: {
+  date: string;
+  schedules: Schedule[];
+  allSchedules: Schedule[];
+  instructorColors: Record<string, string>;
+  kindColors: Record<ScheduleKind, string>;
+  onClose: () => void;
+  onCreate: () => void;
+  onSelect: (schedule: Schedule) => void;
+}) {
+  return (
+    <div className="drawer-layer" role="presentation">
+      <button
+        className="drawer-backdrop"
+        aria-label="일별 일정 닫기"
+        onClick={onClose}
+      />
+      <section
+        className="schedule-drawer day-agenda-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${koreanDateLabel(date)} 일정`}
+      >
+        <div className="drawer-header day-agenda-header">
+          <div>
+            <span>일별 일정</span>
+            <h2>{koreanDateLabel(date)}</h2>
+          </div>
+          <strong className="day-agenda-count">{schedules.length}건</strong>
+          <button className="icon-button" onClick={onClose} aria-label="닫기">
+            <X size={19} />
+          </button>
+        </div>
+
+        <div className="drawer-body day-agenda-body">
+          {schedules.length ? (
+            <div className="day-agenda-list">
+              {schedules.map((schedule) => {
+                const assistantStatus = assistantAssignmentStatus(
+                  schedule,
+                  allSchedules,
+                );
+                const assistantSummary = assistantSummaryValue(
+                  assistantStatus,
+                  assignedAssistantNames(schedule, allSchedules),
+                );
+                const place = [regionText(schedule), schedule.venue]
+                  .filter(Boolean)
+                  .join(" · ");
+
+                return (
+                  <button
+                    type="button"
+                    className={`day-agenda-item schedule-${schedule.status}`}
+                    key={schedule.id}
+                    style={
+                      {
+                        "--instructor-color": instructorColor(
+                          schedule.instructor,
+                          instructorColors,
+                        ),
+                      } as React.CSSProperties
+                    }
+                    aria-label={`${schedule.instructor} ${
+                      schedule.topic || KIND_META[schedule.kind].label
+                    } 일정 상세 보기`}
+                    onClick={() => onSelect(schedule)}
+                  >
+                    <span className="day-agenda-item-time">
+                      {scheduleTimeLabel(schedule)}
+                    </span>
+                    <span className="day-agenda-item-copy">
+                      <span className="day-agenda-item-heading">
+                        <strong>{schedule.instructor}</strong>
+                        <span
+                          className="day-agenda-kind"
+                          style={{ color: kindColors[schedule.kind] }}
+                        >
+                          {KIND_META[schedule.kind].label}
+                        </span>
+                        {schedule.status !== "confirmed" && (
+                          <span
+                            className="day-agenda-status"
+                            style={{ color: STATUS_META[schedule.status].color }}
+                          >
+                            {STATUS_META[schedule.status].label}
+                          </span>
+                        )}
+                      </span>
+                      <b>{schedule.topic || KIND_META[schedule.kind].label}</b>
+                      {place && <small>{place}</small>}
+                      {assistantSummary && assistantStatus && (
+                        <small
+                          className="day-agenda-assistant"
+                          style={{
+                            color:
+                              ASSISTANT_ASSIGNMENT_META[assistantStatus].color,
+                          }}
+                        >
+                          보조강사 {assistantSummary}
+                        </small>
+                      )}
+                    </span>
+                    <ChevronRight size={18} className="day-agenda-chevron" />
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="day-agenda-empty-state">
+              <CalendarDays size={30} />
+              <strong>예정된 일정이 없습니다.</strong>
+            </div>
+          )}
+        </div>
+
+        <div className="drawer-footer">
+          <button className="secondary-button" onClick={onClose}>
+            닫기
+          </button>
+          <div className="drawer-footer-spacer" />
+          <button className="primary-button" onClick={onCreate}>
+            <Plus size={17} />
+            등록
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function ScheduleDetailDrawer({
+  schedule,
+  allSchedules,
+  instructorColors,
+  kindColors,
+  canEdit,
+  canGoBack,
+  onBack,
+  onClose,
+  onEdit,
+}: {
+  schedule: Schedule;
+  allSchedules: Schedule[];
+  instructorColors: Record<string, string>;
+  kindColors: Record<ScheduleKind, string>;
+  canEdit: boolean;
+  canGoBack: boolean;
+  onBack: () => void;
+  onClose: () => void;
+  onEdit: () => void;
+}) {
+  const assistantStatus = assistantAssignmentStatus(schedule, allSchedules);
+  const assistantNames = assignedAssistantNames(schedule, allSchedules);
+  const parentLecture = schedule.parentScheduleId
+    ? allSchedules.find((item) => item.id === schedule.parentScheduleId)
+    : undefined;
+  const place = [schedule.region, schedule.venue].filter(Boolean).join(" · ");
+  const arrivalTime = calculateArrival(
+    schedule.startTime,
+    schedule.arrivalMinutes,
+  );
+
+  return (
+    <div className="drawer-layer" role="presentation">
+      <button
+        className="drawer-backdrop"
+        aria-label="일정 상세 닫기"
+        onClick={onClose}
+      />
+      <section
+        className="schedule-drawer schedule-detail-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="일정 상세"
+      >
+        <div className="drawer-header schedule-detail-header">
+          {canGoBack && (
+            <button
+              className="icon-button"
+              onClick={onBack}
+              aria-label="일별 일정으로 돌아가기"
+              title="일별 일정으로 돌아가기"
+            >
+              <ChevronLeft size={19} />
+            </button>
+          )}
+          <div>
+            <span>일정 상세</span>
+            <h2>{schedule.topic || KIND_META[schedule.kind].label}</h2>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="닫기">
+            <X size={19} />
+          </button>
+        </div>
+
+        {!canEdit && (
+          <div className="permission-notice">
+            <ShieldCheck size={17} />
+            이 일정은 조회만 가능합니다.
+          </div>
+        )}
+
+        <div className="drawer-body schedule-detail-body">
+          <div
+            className={`schedule-detail-summary schedule-${schedule.status}`}
+            style={
+              {
+                "--instructor-color": instructorColor(
+                  schedule.instructor,
+                  instructorColors,
+                ),
+              } as React.CSSProperties
+            }
+          >
+            <span
+              className="schedule-detail-kind"
+              style={{ color: kindColors[schedule.kind] }}
+            >
+              {KIND_META[schedule.kind].label}
+            </span>
+            <span
+              className="schedule-detail-status"
+              style={{ color: STATUS_META[schedule.status].color }}
+            >
+              {STATUS_META[schedule.status].label}
+            </span>
+            <strong>{schedule.instructor}</strong>
+            <p>{schedule.topic || KIND_META[schedule.kind].label}</p>
+          </div>
+
+          <dl className="schedule-detail-list">
+            <div>
+              <dt>
+                <CalendarDays size={17} />
+                날짜
+              </dt>
+              <dd>{koreanDateLabel(schedule.date)}</dd>
+            </div>
+            <div>
+              <dt>
+                <Clock3 size={17} />
+                시간
+              </dt>
+              <dd>
+                {scheduleTimeLabel(schedule)}
+                {schedule.session ? ` · ${schedule.session}` : ""}
+              </dd>
+            </div>
+            <div>
+              <dt>
+                <UserRound size={17} />
+                강사
+              </dt>
+              <dd>{schedule.instructor}</dd>
+            </div>
+            <div>
+              <dt>
+                <MapPin size={17} />
+                장소
+              </dt>
+              <dd>{place || "미정"}</dd>
+            </div>
+            {arrivalTime && schedule.arrivalMinutes > 0 && (
+              <div>
+                <dt>
+                  <Clock3 size={17} />
+                  권장 집결
+                </dt>
+                <dd>
+                  {arrivalTime} · 시작 {schedule.arrivalMinutes}분 전
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {schedule.kind === "lecture" && assistantStatus && (
+            <section className="schedule-detail-section">
+              <span>보조강사</span>
+              <strong
+                style={{
+                  color: ASSISTANT_ASSIGNMENT_META[assistantStatus].color,
+                }}
+              >
+                {ASSISTANT_ASSIGNMENT_META[assistantStatus].label}
+              </strong>
+              <p>
+                {assistantStatus === "assigned"
+                  ? assistantNames.join(" · ")
+                  : assistantStatus === "not_required"
+                    ? "이 본강의에는 보조강사가 필요하지 않습니다."
+                    : "아직 연결된 보조강의가 없습니다."}
+              </p>
+            </section>
+          )}
+
+          {schedule.kind === "assistant" && (
+            <section className="schedule-detail-section">
+              <span>연결 본강의</span>
+              <strong>
+                {parentLecture?.topic || "연결된 본강의를 찾을 수 없습니다."}
+              </strong>
+              {parentLecture && (
+                <p>
+                  {parentLecture.instructor} · {scheduleTimeLabel(parentLecture)}
+                </p>
+              )}
+            </section>
+          )}
+
+          <section className="schedule-detail-section schedule-detail-note">
+            <span>메모</span>
+            <p>{schedule.note?.trim() || "등록된 메모가 없습니다."}</p>
+          </section>
+
+          <div className="source-line">
+            <span>등록 경로</span>
+            <b>{schedule.source === "excel" ? "엑셀 가져오기" : "직접 등록"}</b>
+          </div>
+        </div>
+
+        <div className="drawer-footer">
+          <button className="secondary-button" onClick={onClose}>
+            닫기
+          </button>
+          <div className="drawer-footer-spacer" />
+          {canEdit && (
+            <button className="primary-button" onClick={onEdit}>
+              <Pencil size={17} />
+              수정
+            </button>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

@@ -1801,6 +1801,265 @@ button {
   overflow-y: auto;
 }
 
+.day-agenda-drawer,
+.schedule-detail-drawer {
+  width: min(520px, 100vw);
+}
+
+.day-agenda-header,
+.schedule-detail-header {
+  min-width: 0;
+}
+
+.day-agenda-header > div,
+.schedule-detail-header > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.day-agenda-header h2,
+.schedule-detail-header h2 {
+  overflow-wrap: anywhere;
+  letter-spacing: 0;
+}
+
+.day-agenda-count {
+  flex: 0 0 auto;
+  padding: 5px 9px;
+  color: var(--primary);
+  font-size: 13px;
+  background: var(--primary-soft);
+  border-radius: 999px;
+}
+
+.day-agenda-body {
+  display: block;
+  padding: 12px 16px 20px;
+}
+
+.day-agenda-list {
+  display: grid;
+  gap: 8px;
+}
+
+.day-agenda-item {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 92px;
+  padding: 13px 12px 13px 16px;
+  color: var(--ink);
+  text-align: left;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: inset 4px 0 var(--instructor-color, var(--primary));
+  cursor: pointer;
+  transition: 140ms ease;
+}
+
+.day-agenda-item:hover {
+  background: #fafbfe;
+  border-color: #ced7e8;
+  transform: translateY(-1px);
+}
+
+.day-agenda-item.schedule-cancelled {
+  box-shadow: inset 4px 0 #9aa3b2;
+}
+
+.day-agenda-item.schedule-cancelled .day-agenda-item-copy > b,
+.day-agenda-item.schedule-cancelled .day-agenda-item-time {
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.day-agenda-item-time {
+  color: #56647a;
+  font-weight: 800;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.day-agenda-item-copy {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.day-agenda-item-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+.day-agenda-item-heading strong,
+.day-agenda-item-copy > b,
+.day-agenda-item-copy > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.day-agenda-item-heading strong {
+  font-size: 14px;
+}
+
+.day-agenda-item-copy > b {
+  font-size: 16px;
+}
+
+.day-agenda-item-copy > small {
+  color: #6d798d;
+  font-size: 13px;
+}
+
+.day-agenda-kind,
+.day-agenda-status {
+  flex: 0 1 auto;
+  padding: 2px 5px;
+  overflow: hidden;
+  font-weight: 800;
+  font-size: 11px;
+  background: color-mix(in srgb, currentColor 10%, white);
+  border-radius: 5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.day-agenda-item-copy > .day-agenda-assistant {
+  font-weight: 750;
+}
+
+.day-agenda-chevron {
+  color: #9aa5b6;
+}
+
+.day-agenda-empty-state {
+  display: grid;
+  min-height: 240px;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  color: #758196;
+  text-align: center;
+}
+
+.day-agenda-empty-state svg {
+  margin-bottom: 4px;
+  color: var(--primary);
+}
+
+.day-agenda-empty-state strong {
+  color: var(--ink);
+  font-size: 18px;
+}
+
+.schedule-detail-body {
+  align-content: start;
+  gap: 0;
+  padding-top: 18px;
+}
+
+.schedule-detail-summary {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 0 20px 14px;
+  border-bottom: 1px solid var(--line);
+  box-shadow: inset 4px 0 var(--instructor-color, var(--primary));
+}
+
+.schedule-detail-summary.schedule-cancelled {
+  box-shadow: inset 4px 0 #9aa3b2;
+}
+
+.schedule-detail-kind,
+.schedule-detail-status {
+  padding: 3px 7px;
+  font-weight: 800;
+  font-size: 12px;
+  background: color-mix(in srgb, currentColor 10%, white);
+  border-radius: 5px;
+}
+
+.schedule-detail-summary > strong {
+  justify-self: end;
+  color: #59667b;
+  font-size: 14px;
+}
+
+.schedule-detail-summary > p {
+  grid-column: 1 / -1;
+  margin: 5px 0 0;
+  font-weight: 850;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.schedule-detail-list {
+  display: grid;
+  margin: 0;
+}
+
+.schedule-detail-list > div {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--soft-line);
+}
+
+.schedule-detail-list dt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #7a8699;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.schedule-detail-list dd {
+  margin: 0;
+  font-weight: 750;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.schedule-detail-section {
+  display: grid;
+  gap: 6px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--soft-line);
+}
+
+.schedule-detail-section > span {
+  color: #7a8699;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.schedule-detail-section > strong {
+  font-size: 17px;
+}
+
+.schedule-detail-section > p {
+  margin: 0;
+  color: #5f6d82;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.schedule-detail-note > p {
+  color: var(--ink);
+}
+
 .form-section-heading {
   display: flex;
   align-items: end;
@@ -3308,6 +3567,10 @@ button {
     width: auto;
   }
 
+  .day-agenda-body {
+    padding: 10px 12px 18px;
+  }
+
   .drawer-header,
   .modal-header {
     min-height: 72px;
@@ -3420,6 +3683,44 @@ button {
 
   .kind-choice-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .day-agenda-header h2,
+  .schedule-detail-header h2 {
+    font-size: 19px;
+  }
+
+  .day-agenda-item {
+    grid-template-columns: 72px minmax(0, 1fr) 18px;
+    min-height: 86px;
+    gap: 8px;
+    padding: 11px 9px 11px 13px;
+  }
+
+  .day-agenda-item-time {
+    font-size: 11px;
+  }
+
+  .day-agenda-item-copy > b {
+    font-size: 15px;
+  }
+
+  .day-agenda-count {
+    padding-inline: 7px;
+  }
+
+  .schedule-detail-list > div {
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .schedule-detail-summary {
+    grid-template-columns: auto auto;
+  }
+
+  .schedule-detail-summary > strong {
+    grid-column: 1 / -1;
+    justify-self: start;
   }
 
   .field-grid,
