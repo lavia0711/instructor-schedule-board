@@ -81,6 +81,7 @@ import {
   classifyImportedScheduleKind,
   promoteImportedLectureClassifications,
 } from "@/lib/lecture-classification";
+import { importedScheduleState } from "@/lib/excel-schedule-status";
 import {
   distributeInstructorColors,
   ensureLectureKeywordColors,
@@ -1858,8 +1859,10 @@ export default function Home() {
           const rawVenue = readCellText(row.getCell(venueColumn).value);
           const rawSession = readCellText(row.getCell(sessionColumn).value);
           const rawNote = readCellText(row.getCell(noteColumn).value);
-          const cancelled = /연기|취소/.test(rawNote);
-          const pending = /미정|연기/.test(rawVenue);
+          const { cancelled, pending, status } = importedScheduleState(
+            rawNote,
+            rawVenue,
+          );
           const importedKind = classifyImportedScheduleKind(
             rawNote,
             lectureKeywords,
@@ -1882,7 +1885,7 @@ export default function Home() {
             session: rawSession || deriveSession(timeRange?.startTime),
             topic: rawNote || undefined,
             kind: importedKind,
-            status: cancelled ? "cancelled" : pending ? "pending" : "confirmed",
+            status,
             note: sourceNote || undefined,
             assistantRequired: importedKind === "lecture",
             arrivalMinutes: timeRange ? 30 : 0,
