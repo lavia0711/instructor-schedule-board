@@ -3107,11 +3107,33 @@ button {
   color: #75829a;
 }
 
+.import-scope-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 20px 0;
+  padding: 10px 11px;
+  color: #17624f;
+  font-weight: 650;
+  font-size: 13px;
+  background: #edf8f4;
+  border: 1px solid #cce9df;
+  border-radius: 8px;
+}
+
+.import-scope-notice svg {
+  flex: 0 0 auto;
+}
+
 .import-counts {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
   padding: 12px 20px;
+}
+
+.assistant-import-counts {
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .import-count {
@@ -3138,11 +3160,28 @@ button {
   color: var(--success);
 }
 
+.import-count.add b,
+.import-count.keep b {
+  color: #147d68;
+}
+
+.import-count.remove b {
+  color: #c24152;
+}
+
+.import-count.no_change b {
+  color: #667085;
+}
+
 .import-count.update b {
   color: var(--primary);
 }
 
 .import-count.error b {
+  color: var(--warning);
+}
+
+.import-count.review b {
   color: var(--warning);
 }
 
@@ -3212,6 +3251,35 @@ button {
 .action-pill.error {
   color: #a86614;
   background: #fff3df;
+}
+
+.action-pill.add {
+  color: #087863;
+  background: #e5f7f1;
+}
+
+.action-pill.keep {
+  color: #315fc5;
+  background: #eaf0ff;
+}
+
+.action-pill.remove {
+  color: #b4233a;
+  background: #fff0f2;
+}
+
+.action-pill.no_change {
+  color: #6c778a;
+  background: #eef1f5;
+}
+
+.action-pill.review {
+  color: #a86614;
+  background: #fff3df;
+}
+
+.assistant-preview-table {
+  min-width: 860px;
 }
 
 .modal-footer {

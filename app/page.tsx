@@ -124,6 +124,14 @@ import {
   type ParentLectureAvailability,
 } from "@/lib/assistant-assignment";
 import {
+  isAssistantAssignmentCalendar,
+  parseAssistantCalendarSheet,
+  planAssistantAssignmentImport,
+  type AssistantImportAction,
+  type AssistantImportOperation,
+  type ParsedAssistantDirective,
+} from "@/lib/assistant-import";
+import {
   getSupabaseClient,
   isSupabaseConfigured,
 } from "@/lib/supabase/client";
@@ -150,6 +158,7 @@ type DayAgendaSelection = {
 };
 
 type ImportAction = "new" | "update" | "unchanged" | "error";
+type ImportMode = "schedule" | "assistant";
 
 type ImportCandidate = {
   key: string;
@@ -664,7 +673,14 @@ export default function Home() {
     Record<string, string>
   >(() => ensureLectureKeywordColors(DEFAULT_LECTURE_KEYWORDS, {}));
   const [lectureKeywordInput, setLectureKeywordInput] = useState("");
+  const [importMode, setImportMode] = useState<ImportMode>("schedule");
   const [importCandidates, setImportCandidates] = useState<ImportCandidate[]>([]);
+  const [assistantImportDirectives, setAssistantImportDirectives] = useState<
+    ParsedAssistantDirective[]
+  >([]);
+  const [assistantImportOperations, setAssistantImportOperations] = useState<
+    AssistantImportOperation[]
+  >([]);
   const [importFileName, setImportFileName] = useState("");
   const [importMessage, setImportMessage] = useState(
     "표준 일정표를 선택하면 반영 전에 결과를 확인할 수 있습니다.",
@@ -1943,7 +1959,10 @@ export default function Home() {
 
   async function parseWorkbook(file: File) {
     setIsParsing(true);
+    setImportMode("schedule");
     setImportCandidates([]);
+    setAssistantImportDirectives([]);
+    setAssistantImportOperations([]);
     setImportFileName(file.name);
     setImportMessage("일정표 구조와 날짜 형식을 확인하고 있습니다.");
 
@@ -1952,6 +1971,45 @@ export default function Home() {
       const workbook = new ExcelJS.Workbook();
       const buffer = await file.arrayBuffer();
       await workbook.xlsx.load(buffer);
+
+      const calendarSheets = workbook.worksheets.flatMap((worksheet) => {
+        const rows = Array.from({ length: worksheet.rowCount }, (_, rowIndex) =>
+          Array.from(
+            { length: 7 },
+            (_, columnIndex) =>
+              worksheet.getCell(rowIndex + 1, columnIndex + 1).value,
+          ),
+        );
+        return isAssistantAssignmentCalendar(rows, importYear)
+          ? [{ worksheet, rows }]
+          : [];
+      });
+
+      if (calendarSheets.length > 0) {
+        const directives = calendarSheets.flatMap(({ worksheet, rows }) =>
+          parseAssistantCalendarSheet(rows, worksheet.name, importYear),
+        );
+        const operations = planAssistantAssignmentImport(
+          directives,
+          schedules,
+          instructors,
+        );
+        const mutationCount = operations.filter(
+          (item) => item.action === "add" || item.action === "remove",
+        ).length;
+        const reviewCount = operations.filter(
+          (item) => item.action === "review",
+        ).length;
+
+        setImportMode("assistant");
+        setAssistantImportDirectives(directives);
+        setAssistantImportOperations(operations);
+        setImportMessage(
+          `${calendarSheets.length}개 시트에서 ${directives.length}개 강의를 확인했습니다. 변경 ${mutationCount}건 · 확인 필요 ${reviewCount}건`,
+        );
+        return;
+      }
+
       const parsed: ImportCandidate[] = [];
 
       workbook.eachSheet((worksheet) => {
@@ -2081,6 +2139,8 @@ export default function Home() {
       );
     } catch (error) {
       setImportCandidates([]);
+      setAssistantImportDirectives([]);
+      setAssistantImportOperations([]);
       setImportMessage(
         error instanceof Error
           ? `파일을 읽지 못했습니다: ${error.message}`
@@ -2208,7 +2268,105 @@ export default function Home() {
     );
   }
 
+  async function applyAssistantImport() {
+    const operations = planAssistantAssignmentImport(
+      assistantImportDirectives,
+      schedules,
+      instructors,
+    );
+    setAssistantImportOperations(operations);
+
+    const additionKeys = new Set<string>();
+    const additions = operations.flatMap((item) => {
+      if (
+        item.action !== "add" ||
+        !item.parentScheduleId ||
+        !item.assistantName
+      ) {
+        return [];
+      }
+      const parent = schedules.find(
+        (schedule) =>
+          schedule.id === item.parentScheduleId &&
+          schedule.kind === "lecture" &&
+          schedule.status !== "cancelled",
+      );
+      const additionKey = `${item.parentScheduleId}|${item.assistantName}`;
+      if (!parent || additionKeys.has(additionKey)) return [];
+      additionKeys.add(additionKey);
+      return [
+        {
+          ...assistantDraftFromLecture(
+            parent,
+            item.assistantName,
+            new Date().toISOString(),
+          ),
+          id: crypto.randomUUID(),
+          source: "excel" as const,
+        },
+      ];
+    });
+    const removalIds = Array.from(
+      new Set(
+        operations.flatMap((item) =>
+          item.action === "remove" && item.scheduleId ? [item.scheduleId] : [],
+        ),
+      ),
+    );
+
+    if (additions.length === 0 && removalIds.length === 0) {
+      setImportMessage(
+        "적용할 보조강사 변경이 없습니다. 확인 필요 항목은 수정하지 않았습니다.",
+      );
+      return;
+    }
+
+    if (isSupabaseConfigured) {
+      setIsSyncing(true);
+      try {
+        await saveRemoteSchedules(additions);
+        await Promise.all(removalIds.map((id) => deleteRemoteSchedule(id)));
+        if (currentProfile) {
+          await hydrateRemoteWorkspace(currentProfile.id);
+        }
+        setSyncMessage(
+          `보조강사 배정 추가 ${additions.length}건 · 삭제 ${removalIds.length}건을 서버에 반영했습니다.`,
+        );
+      } catch (error) {
+        setImportMessage(
+          error instanceof Error
+            ? `서버 반영 실패: ${error.message}`
+            : "보조강사 배정을 서버에 반영하지 못했습니다.",
+        );
+        setIsSyncing(false);
+        return;
+      }
+      setIsSyncing(false);
+    } else {
+      const removalIdSet = new Set(removalIds);
+      setSchedules((items) => [
+        ...items.filter((item) => !removalIdSet.has(item.id)),
+        ...additions,
+      ]);
+    }
+
+    setImportMessage(
+      `보조강사 배정 추가 ${additions.length}건 · 삭제 ${removalIds.length}건을 반영했습니다.`,
+    );
+    setImportCandidates([]);
+    setAssistantImportDirectives([]);
+    setAssistantImportOperations([]);
+    setImportFileName("");
+    setImportMode("schedule");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    setIsImportOpen(false);
+  }
+
   async function applyImport() {
+    if (importMode === "assistant") {
+      await applyAssistantImport();
+      return;
+    }
     const importedInstructors = Array.from(
       new Set(
         importCandidates.flatMap((candidate) =>
@@ -3494,15 +3652,32 @@ export default function Home() {
             aria-label="엑셀 가져오기 닫기"
             onClick={() => setIsImportOpen(false)}
           />
-          <section className="import-modal" role="dialog" aria-modal="true" aria-label="엑셀 일정 가져오기">
+          <section
+            className="import-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              importMode === "assistant"
+                ? "보조강사 배정 가져오기"
+                : "엑셀 일정 가져오기"
+            }
+          >
             <div className="modal-header">
               <div className="modal-title-row">
                 <div className="modal-icon excel">
                   <FileSpreadsheet size={21} />
                 </div>
                 <div>
-                  <span>표준 일정표</span>
-                  <h2>엑셀 일정 가져오기</h2>
+                  <span>
+                    {importMode === "assistant"
+                      ? "보조강사 배정표"
+                      : "표준 일정표"}
+                  </span>
+                  <h2>
+                    {importMode === "assistant"
+                      ? "보조강사 배정 가져오기"
+                      : "엑셀 일정 가져오기"}
+                  </h2>
                 </div>
               </div>
               <button className="icon-button" aria-label="닫기" onClick={() => setIsImportOpen(false)}>
@@ -3525,13 +3700,22 @@ export default function Home() {
                 </small>
               </label>
               <div className="import-auto-rule">
-                <span>자동 분류 규칙</span>
-                <strong>항목 일치 → 본강의 · 나머지 → 기타</strong>
+                <span>
+                  {importMode === "assistant" ? "변경 범위" : "자동 분류 규칙"}
+                </span>
+                <strong>
+                  {importMode === "assistant"
+                    ? "본강의 조회 전용 · 보조강의만 동기화"
+                    : "항목 일치 → 본강의 · 나머지 → 기타"}
+                </strong>
                 <small>
-                  비고에 연기 또는 취소가 있으면 일정 상태는 취소가 됩니다.
+                  {importMode === "assistant"
+                    ? "강의 정보와 강사 명부는 수정하지 않습니다. 미정과 표기 누락은 기존 배정을 유지합니다."
+                    : "비고에 연기 또는 취소가 있으면 일정 상태는 취소가 됩니다."}
                 </small>
               </div>
-              <div className="import-keyword-setting">
+              {importMode === "schedule" && (
+                <div className="import-keyword-setting">
                 <div className="import-keyword-heading">
                   <div>
                     <span>본강의 판별 항목</span>
@@ -3597,7 +3781,8 @@ export default function Home() {
                     추가
                   </button>
                 </form>
-              </div>
+                </div>
+              )}
             </div>
 
             <label className={`upload-zone ${isParsing ? "is-loading" : ""}`}>
@@ -3616,7 +3801,11 @@ export default function Home() {
               </div>
               <div>
                 <strong>{isParsing ? "일정표 분석 중..." : importFileName || "엑셀 파일을 선택하세요"}</strong>
-                <span>.xlsx 표준 일정표 · 날짜와 시간을 자동 정리합니다.</span>
+                <span>
+                  {importMode === "assistant"
+                    ? ".xlsx 달력형 배정표 · 적용 전 추가·유지·삭제를 확인합니다."
+                    : ".xlsx 표준 일정표 또는 달력형 보조강사 배정표를 자동으로 구분합니다."}
+                </span>
               </div>
               <em>파일 선택</em>
             </label>
@@ -3626,7 +3815,90 @@ export default function Home() {
               <span>{importMessage}</span>
             </div>
 
-            {importCandidates.length > 0 && (
+            {importMode === "assistant" &&
+              assistantImportOperations.length > 0 && (
+                <>
+                  <div className="import-scope-notice">
+                    <ShieldCheck size={17} />
+                    <span>
+                      이 반영은 연결된 보조강의만 추가·삭제합니다. 본강의와
+                      강사 명부는 변경하지 않습니다.
+                    </span>
+                  </div>
+                  <div className="import-counts assistant-import-counts">
+                    {(
+                      [
+                        ["add", "추가"],
+                        ["keep", "유지"],
+                        ["remove", "삭제"],
+                        ["no_change", "변경 없음"],
+                        ["review", "확인 필요"],
+                      ] as [AssistantImportAction, string][]
+                    ).map(([action, label]) => (
+                      <div className={`import-count ${action}`} key={action}>
+                        <span>{label}</span>
+                        <b>
+                          {
+                            assistantImportOperations.filter(
+                              (item) => item.action === action,
+                            ).length
+                          }
+                        </b>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="preview-table-wrap">
+                    <table className="preview-table assistant-preview-table">
+                      <thead>
+                        <tr>
+                          <th>결과</th>
+                          <th>위치</th>
+                          <th>날짜</th>
+                          <th>본강의 원본</th>
+                          <th>보조강사</th>
+                          <th>처리 내용</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {assistantImportOperations
+                          .slice(0, 120)
+                          .map((item) => (
+                            <tr key={item.key}>
+                              <td>
+                                <span className={`action-pill ${item.action}`}>
+                                  {item.action === "add" && "추가"}
+                                  {item.action === "keep" && "유지"}
+                                  {item.action === "remove" && "삭제"}
+                                  {item.action === "no_change" && "동일"}
+                                  {item.action === "review" && "확인"}
+                                </span>
+                              </td>
+                              <td>
+                                {item.sheetName} {String.fromCharCode(64 + item.columnNumber)}
+                                {item.rowNumber}
+                              </td>
+                              <td>{item.date}</td>
+                              <td title={item.lectureText}>{item.lectureText}</td>
+                              <td>
+                                {item.assistantName ||
+                                  (item.directiveState === "pending"
+                                    ? "미정"
+                                    : item.directiveState === "omitted"
+                                      ? "표기 없음"
+                                      : item.directiveState === "none"
+                                        ? "없음"
+                                        : "-")}
+                              </td>
+                              <td title={item.message}>{item.message}</td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+
+            {importMode === "schedule" && importCandidates.length > 0 && (
               <>
                 <div className="import-counts">
                   {(
@@ -3703,14 +3975,19 @@ export default function Home() {
                 className="primary-button"
                 disabled={
                   isParsing ||
-                  !importCandidates.some(
-                    (item) => item.action !== "error" && item.schedule,
-                  )
+                  (importMode === "assistant"
+                    ? !assistantImportOperations.some(
+                        (item) =>
+                          item.action === "add" || item.action === "remove",
+                      )
+                    : !importCandidates.some(
+                        (item) => item.action !== "error" && item.schedule,
+                      ))
                 }
                 onClick={applyImport}
               >
                 <Check size={17} />
-                일정 반영
+                {importMode === "assistant" ? "보조강사 반영" : "일정 반영"}
               </button>
             </div>
           </section>
