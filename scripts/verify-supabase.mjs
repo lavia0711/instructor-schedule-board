@@ -23,16 +23,20 @@ const clientOptions = {
 const service = createClient(url, secretKey, clientOptions);
 const adminClient = createClient(url, publishableKey, clientOptions);
 const instructorClient = createClient(url, publishableKey, clientOptions);
+const assistantClient = createClient(url, publishableKey, clientOptions);
 const anonymousClient = createClient(url, publishableKey, clientOptions);
 
 const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const password = `Verify-${randomUUID()}!`;
 const adminEmail = `admin-${suffix}@example.test`;
 const instructorEmail = `instructor-${suffix}@example.test`;
+const assistantEmail = `assistant-${suffix}@example.test`;
 const instructorName = `검증강사-${suffix}`;
+const assistantName = `검증보조-${suffix}`;
 const otherInstructorName = `다른강사-${suffix}`;
 let adminUserId;
 let instructorUserId;
+let assistantUserId;
 const createdScheduleIds = [];
 
 function ensure(result, label) {
@@ -65,10 +69,22 @@ try {
   );
   instructorUserId = instructorUser.user.id;
 
+  const assistantUser = ensure(
+    await service.auth.admin.createUser({
+      email: assistantEmail,
+      password,
+      email_confirm: true,
+      user_metadata: { display_name: "검증 보조강사" },
+    }),
+    "create assistant user",
+  );
+  assistantUserId = assistantUser.user.id;
+
   ensure(
     await service.from("instructors").upsert([
       { name: instructorName, color: "#2563eb", sort_order: 0 },
-      { name: otherInstructorName, color: "#7c3aed", sort_order: 1 },
+      { name: assistantName, color: "#0f9f88", sort_order: 1 },
+      { name: otherInstructorName, color: "#7c3aed", sort_order: 2 },
     ]),
     "create instructors",
   );
@@ -82,9 +98,16 @@ try {
   ensure(
     await service
       .from("profiles")
-      .update({ role: "instructor", instructor_name: instructorName })
+      .update({ role: "lead", instructor_name: instructorName })
       .eq("id", instructorUserId),
     "connect instructor profile",
+  );
+  ensure(
+    await service
+      .from("profiles")
+      .update({ role: "assistant", instructor_name: assistantName })
+      .eq("id", assistantUserId),
+    "connect assistant profile",
   );
 
   ensure(
@@ -97,6 +120,13 @@ try {
       password,
     }),
     "instructor sign in",
+  );
+  ensure(
+    await assistantClient.auth.signInWithPassword({
+      email: assistantEmail,
+      password,
+    }),
+    "assistant sign in",
   );
 
   const ownScheduleId = randomUUID();
@@ -152,6 +182,77 @@ try {
     "instructor schedule read",
   );
   assert.equal(visibleSchedules.length, 3, "staff should read all schedules");
+
+  const assistantVisibleSchedules = ensure(
+    await assistantClient.from("schedules").select("id,kind,instructor"),
+    "assistant schedule read",
+  );
+  assert.deepEqual(
+    assistantVisibleSchedules,
+    [
+      {
+        id: assistantScheduleId,
+        kind: "assistant",
+        instructor: assistantName,
+      },
+    ],
+    "assistant should see only their assigned assistant schedule",
+  );
+
+  const assistantVisibleInstructors = ensure(
+    await assistantClient.from("instructors").select("name"),
+    "assistant instructor read",
+  );
+  assert.deepEqual(
+    assistantVisibleInstructors,
+    [{ name: assistantName }],
+    "assistant should not receive other instructor names",
+  );
+
+  const forbiddenAssistantInsert = await assistantClient.from("schedules").insert({
+    schedule_date: "2026-07-17",
+    instructor: assistantName,
+    kind: "assistant",
+    status: "confirmed",
+    parent_schedule_id: ownScheduleId,
+    source: "manual",
+  });
+  assert.ok(
+    forbiddenAssistantInsert.error,
+    "assistant must not register an assistant schedule",
+  );
+
+  const forbiddenAssistantCoreUpdate = await assistantClient
+    .from("schedules")
+    .update({ schedule_date: "2026-07-18" })
+    .eq("id", assistantScheduleId);
+  assert.ok(
+    forbiddenAssistantCoreUpdate.error,
+    "assistant must not change assignment details",
+  );
+
+  const forbiddenAssistantArrivalUpdate = await assistantClient
+    .from("schedules")
+    .update({ arrival_minutes: 45 })
+    .eq("id", assistantScheduleId);
+  assert.ok(
+    forbiddenAssistantArrivalUpdate.error,
+    "assistant must not change arrival time",
+  );
+
+  const assistantNoteUpdate = ensure(
+    await assistantClient
+      .from("schedules")
+      .update({ note: "보조강사 확인" })
+      .eq("id", assistantScheduleId)
+      .select("id"),
+    "assistant note update",
+  );
+  assert.equal(
+    assistantNoteUpdate.length,
+    1,
+    "assistant should update their assigned schedule note",
+  );
 
   const invalidAssistantRequirement = await adminClient
     .from("schedules")
@@ -232,7 +333,7 @@ try {
 
   const forbiddenInsert = await instructorClient.from("schedules").insert({
     schedule_date: "2026-07-19",
-    instructor: otherInstructorName,
+        instructor: assistantName,
     kind: "office",
     status: "confirmed",
     source: "manual",
@@ -269,8 +370,9 @@ try {
   }
   if (adminUserId) await service.auth.admin.deleteUser(adminUserId);
   if (instructorUserId) await service.auth.admin.deleteUser(instructorUserId);
+  if (assistantUserId) await service.auth.admin.deleteUser(assistantUserId);
   await service
     .from("instructors")
     .delete()
-    .in("name", [instructorName, otherInstructorName]);
+    .in("name", [instructorName, assistantName, otherInstructorName]);
 }

@@ -33,11 +33,13 @@ export type InstructorRecord = {
   sortOrder: number;
 };
 
+export type AppRole = "admin" | "lead" | "assistant";
+
 export type UserProfile = {
   id: string;
   email?: string;
   displayName?: string;
-  role: "admin" | "instructor";
+  role: AppRole;
   instructorName?: string;
 };
 

@@ -138,6 +138,28 @@ button {
   transform: translateY(-1px);
 }
 
+.access-manager-action {
+  display: flex;
+  width: 100%;
+  height: 42px;
+  margin: -14px 0 24px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #40506a;
+  font-weight: 750;
+  background: #fff;
+  border: 1px solid #dce2eb;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.access-manager-action:hover {
+  color: var(--primary);
+  background: #f6f8ff;
+  border-color: #cbd4ff;
+}
+
 .filter-section {
   margin-bottom: 25px;
 }
@@ -2697,7 +2719,8 @@ button {
   border-color: #f4d6d9;
 }
 
-.import-modal {
+.import-modal,
+.access-manager-modal {
   position: absolute;
   top: 50%;
   left: 50%;
@@ -2711,6 +2734,10 @@ button {
   box-shadow: var(--shadow);
   transform: translate(-50%, -50%);
   animation: modal-in 160ms ease-out;
+}
+
+.access-manager-modal {
+  width: min(820px, calc(100vw - 40px));
 }
 
 @keyframes modal-in {
@@ -2745,6 +2772,103 @@ button {
 .modal-icon.excel {
   color: #15755f;
   background: #e9f8f2;
+}
+
+.modal-icon.access {
+  color: #3856d8;
+  background: #edf1ff;
+}
+
+.access-manager-body {
+  min-height: 230px;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.access-profile-list {
+  display: grid;
+  gap: 10px;
+}
+
+.access-profile-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 150px 130px 40px;
+  align-items: end;
+  gap: 10px;
+  padding: 12px;
+  background: #fafbfc;
+  border: 1px solid #e2e6ed;
+  border-radius: 8px;
+}
+
+.access-profile-identity {
+  display: flex;
+  min-width: 0;
+  min-height: 40px;
+  align-items: center;
+  gap: 9px;
+}
+
+.access-profile-identity > span,
+.access-profile-row label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.access-profile-identity strong,
+.access-profile-identity small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.access-profile-identity small,
+.access-profile-row label > span {
+  color: #7b8799;
+  font-size: 12px;
+}
+
+.access-profile-row select {
+  width: 100%;
+  height: 40px;
+  padding: 0 9px;
+  color: #334057;
+  background: #fff;
+  border: 1px solid #d8dee8;
+  border-radius: 7px;
+}
+
+.access-profile-save {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  color: #fff;
+  background: var(--primary);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.access-profile-save:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.access-manager-empty {
+  display: grid;
+  min-height: 190px;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  color: #7b8799;
+}
+
+.access-manager-error {
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 13px;
 }
 
 .import-settings {
@@ -3663,6 +3787,10 @@ button {
     width: auto;
   }
 
+  .mobile-action-bar.single-action {
+    grid-template-columns: 1fr;
+  }
+
   .day-agenda-body {
     padding: 10px 12px 18px;
   }
@@ -3677,11 +3805,20 @@ button {
     padding: 18px 16px;
   }
 
-  .import-modal {
+  .import-modal,
+  .access-manager-modal {
     width: 100%;
     height: 100dvh;
     max-height: none;
     border-radius: 0;
+  }
+
+  .access-profile-row {
+    grid-template-columns: 1fr 1fr 40px;
+  }
+
+  .access-profile-identity {
+    grid-column: 1 / -1;
   }
 }
 

@@ -96,7 +96,7 @@ where email = 'aileaders@auth.newaileaders.co.kr';
 
 ### RLS 검증
 
-`scripts/verify-supabase.mjs`는 임시 관리자와 강사 사용자를 만들고 권한을 확인한 뒤 정리합니다. Secret Key는 이 검증 프로세스에만 전달합니다.
+`scripts/verify-supabase.mjs`는 임시 관리자와 주강사 사용자를 만들고 권한을 확인한 뒤 정리합니다. Secret Key는 이 검증 프로세스에만 전달합니다.
 
 PowerShell 예시:
 

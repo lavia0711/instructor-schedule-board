@@ -66,11 +66,19 @@ import {
   type SetStateAction,
 } from "react";
 import type {
+  AppRole,
   Schedule,
   ScheduleKind,
   ScheduleStatus,
   UserProfile,
 } from "@/lib/schedule-types";
+import {
+  canCreateSchedule,
+  canEditScheduleCore,
+  canManageSchedule,
+  canRegisterSchedules,
+  visibleSchedules,
+} from "@/lib/schedule-access";
 import { formatAuthError } from "@/lib/auth-error";
 import { loginIdToEmail } from "@/lib/auth-identity";
 import { cascadeCancelledLectureAssistants } from "@/lib/schedule-cancellation";
@@ -123,14 +131,18 @@ import {
   deleteRemoteInstructor,
   deleteRemoteSchedule,
   loadCurrentProfile,
+  loadRemoteProfiles,
   loadRemoteWorkspace,
   saveRemoteInstructors,
   saveRemoteSchedules,
   saveRemoteWorkspaceSettings,
   subscribeToRemoteWorkspace,
+  updateRemoteProfileAccess,
+  updateRemoteSchedule,
 } from "@/lib/supabase/schedule-repository";
 
-type RoleKey = "admin" | `instructor:${string}`;
+type StaffRole = Exclude<AppRole, "admin">;
+type RoleKey = "admin" | `${StaffRole}:${string}`;
 
 type DayAgendaSelection = {
   date: string;
@@ -466,9 +478,12 @@ function classifyImportCandidate(
 }
 
 function roleInstructor(roleKey: RoleKey) {
-  return roleKey.startsWith("instructor:")
-    ? roleKey.replace("instructor:", "")
-    : undefined;
+  return roleKey === "admin" ? undefined : roleKey.slice(roleKey.indexOf(":") + 1);
+}
+
+function roleFromKey(roleKey: RoleKey): AppRole {
+  if (roleKey === "admin") return "admin";
+  return roleKey.startsWith("lead:") ? "lead" : "assistant";
 }
 
 function readCellText(value: unknown): string {
@@ -634,6 +649,10 @@ export default function Home() {
   const [bulkEditorDates, setBulkEditorDates] = useState<string[] | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [isInstructorAddOpen, setIsInstructorAddOpen] = useState(false);
+  const [isAccessManagerOpen, setIsAccessManagerOpen] = useState(false);
+  const [managedProfiles, setManagedProfiles] = useState<UserProfile[]>([]);
+  const [isSavingAccess, setIsSavingAccess] = useState(false);
+  const [accessManagerError, setAccessManagerError] = useState("");
   const [newInstructorName, setNewInstructorName] = useState("");
   const [instructorAddError, setInstructorAddError] = useState("");
   const [isAddingInstructor, setIsAddingInstructor] = useState(false);
@@ -700,6 +719,7 @@ export default function Home() {
       !isMobileFiltersOpen &&
       !isEditorOpen &&
       !isImportOpen &&
+      !isAccessManagerOpen &&
       !dayAgenda &&
       !hasOpenScheduleDetail
     ) {
@@ -715,6 +735,10 @@ export default function Home() {
       }
       if (isImportOpen) {
         setIsImportOpen(false);
+        return;
+      }
+      if (isAccessManagerOpen) {
+        setIsAccessManagerOpen(false);
         return;
       }
       if (hasOpenScheduleDetail) {
@@ -740,6 +764,7 @@ export default function Home() {
     hasOpenScheduleDetail,
     isEditorOpen,
     isImportOpen,
+    isAccessManagerOpen,
     isMobileFiltersOpen,
     setMobileFiltersOpenWithMotion,
   ]);
@@ -781,10 +806,13 @@ export default function Home() {
       ),
     );
     setCurrentProfile(profile);
+    setManagedProfiles(
+      profile.role === "admin" ? await loadRemoteProfiles() : [profile],
+    );
     setRoleKey(
       profile.role === "admin"
         ? "admin"
-        : `instructor:${profile.instructorName || ""}`,
+        : `${profile.role}:${profile.instructorName || ""}`,
     );
     if (
       profile.role === "admin" &&
@@ -978,6 +1006,7 @@ export default function Home() {
           stopRealtime?.();
           stopRealtime = undefined;
           setCurrentProfile(null);
+          setManagedProfiles([]);
           setSchedules([]);
           setAuthReady(true);
           setIsLoginLoading(false);
@@ -1069,14 +1098,35 @@ export default function Home() {
     [availableInstructors, instructorOrder],
   );
 
+  const activeInstructor = roleInstructor(roleKey);
+  const appRole = roleFromKey(roleKey);
+  const isAdmin = appRole === "admin";
+  const access = useMemo(
+    () => ({ role: appRole, instructorName: activeInstructor }),
+    [activeInstructor, appRole],
+  );
+  const accessibleSchedules = useMemo(
+    () => visibleSchedules(access, schedules),
+    [access, schedules],
+  );
+  const visibleInstructors = useMemo(
+    () =>
+      appRole === "assistant"
+        ? activeInstructor
+          ? [activeInstructor]
+          : []
+        : instructors,
+    [activeInstructor, appRole, instructors],
+  );
   const colorSettingInstructors =
     instructorFilter === "all"
-      ? instructors
-      : instructors.filter((instructor) => instructor === instructorFilter);
-
+      ? visibleInstructors
+      : visibleInstructors.filter(
+          (instructor) => instructor === instructorFilter,
+        );
   const mainLectures = useMemo(
     () =>
-      schedules
+      accessibleSchedules
         .filter((schedule) => schedule.kind === "lecture")
         .sort((a, b) =>
           `${a.date}|${a.startTime || "99:99"}|${a.instructor}`.localeCompare(
@@ -1084,17 +1134,52 @@ export default function Home() {
             "ko-KR",
           ),
         ),
-    [schedules],
+    [accessibleSchedules],
   );
-
-  const activeInstructor = roleInstructor(roleKey);
-  const isAdmin = roleKey === "admin";
-
+  const manageableMainLectures = useMemo(
+    () =>
+      mainLectures.filter((schedule) =>
+        canManageSchedule(access, schedule, schedules),
+      ),
+    [access, mainLectures, schedules],
+  );
+  const canRegister = canRegisterSchedules(access);
   const canEdit = (schedule: Schedule) =>
-    isAdmin || schedule.instructor === activeInstructor;
+    canManageSchedule(access, schedule, schedules);
 
   function showSyncError(error: unknown, fallback: string) {
     setSyncMessage(error instanceof Error ? error.message : fallback);
+  }
+
+  async function saveProfileAccess(
+    profileId: string,
+    role: StaffRole,
+    instructorName: string,
+  ) {
+    if (!isAdmin || !instructorName || isSavingAccess) return;
+    setIsSavingAccess(true);
+    setAccessManagerError("");
+    try {
+      const saved = await updateRemoteProfileAccess(
+        profileId,
+        role,
+        instructorName,
+      );
+      setManagedProfiles((profiles) =>
+        profiles.map((profile) =>
+          profile.id === saved.id ? saved : profile,
+        ),
+      );
+      setSyncMessage(`${instructorName} 강사의 계정 권한을 저장했습니다.`);
+    } catch (error) {
+      setAccessManagerError(
+        error instanceof Error
+          ? error.message
+          : "계정 권한을 저장하지 못했습니다.",
+      );
+    } finally {
+      setIsSavingAccess(false);
+    }
   }
 
   async function persistInstructorConfiguration(
@@ -1143,8 +1228,12 @@ export default function Home() {
   const { filteredSchedules, kindCounts, statusCounts, assistantCounts } =
     useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase("ko-KR");
-    const instructorAndSearchSchedules = schedules.filter((schedule) => {
-      if (instructorFilter !== "all" && schedule.instructor !== instructorFilter) {
+    const instructorAndSearchSchedules = accessibleSchedules.filter((schedule) => {
+      if (
+        appRole !== "assistant" &&
+        instructorFilter !== "all" &&
+        schedule.instructor !== instructorFilter
+      ) {
         return false;
       }
       if (!query) return true;
@@ -1166,7 +1255,10 @@ export default function Home() {
       ) {
         return true;
       }
-      const assignment = assistantAssignmentStatus(schedule, schedules);
+      const assignment = assistantAssignmentStatus(
+        schedule,
+        accessibleSchedules,
+      );
       if (assignment === null || assignment === "not_required") return true;
       return assistantFilters.includes(assignment);
     };
@@ -1210,16 +1302,17 @@ export default function Home() {
           status,
           assistantCountSource.filter(
             (schedule) =>
-              assistantAssignmentStatus(schedule, schedules) === status,
+              assistantAssignmentStatus(schedule, accessibleSchedules) === status,
           ).length,
         ]),
       ) as Record<AssistantAssignmentStatus, number>,
     };
   }, [
+    appRole,
     assistantFilters,
     instructorFilter,
     kindFilters,
-    schedules,
+    accessibleSchedules,
     searchQuery,
     statusFilters,
   ]);
@@ -1235,18 +1328,20 @@ export default function Home() {
         ? schedulesForDate(
             filteredSchedules,
             dayAgenda.date,
-            instructors,
+            visibleInstructors,
           )
         : [],
-    [dayAgenda, filteredSchedules, instructors],
+    [dayAgenda, filteredSchedules, visibleInstructors],
   );
 
   const detailSchedule = useMemo(
     () =>
       detailScheduleId
-        ? schedules.find((schedule) => schedule.id === detailScheduleId) || null
+        ? accessibleSchedules.find(
+            (schedule) => schedule.id === detailScheduleId,
+          ) || null
         : null,
-    [detailScheduleId, schedules],
+    [accessibleSchedules, detailScheduleId],
   );
 
   const calendarEvents = useMemo<EventInput[]>(
@@ -1254,8 +1349,14 @@ export default function Home() {
       groupedCalendarSchedules.map((schedule) => {
         const meta = KIND_META[schedule.kind];
         const isAllDay = !schedule.startTime || !schedule.endTime;
-        const assistantStatus = assistantAssignmentStatus(schedule, schedules);
-        const assistantNames = assignedAssistantNames(schedule, schedules);
+        const assistantStatus = assistantAssignmentStatus(
+          schedule,
+          accessibleSchedules,
+        );
+        const assistantNames = assignedAssistantNames(
+          schedule,
+          accessibleSchedules,
+        );
         return {
           id: schedule.id,
           title: [
@@ -1275,8 +1376,8 @@ export default function Home() {
           backgroundColor: instructorColor(schedule.instructor, instructorColors),
           borderColor: "transparent",
           textColor: "#ffffff",
-          instructorRank: instructors.indexOf(schedule.instructor),
-          editable: isAdmin || schedule.instructor === activeInstructor,
+          instructorRank: visibleInstructors.indexOf(schedule.instructor),
+          editable: canManageSchedule(access, schedule, schedules),
           classNames: [
             `schedule-${schedule.kind}`,
             `schedule-${schedule.status}`,
@@ -1288,7 +1389,7 @@ export default function Home() {
             schedule,
             courseColor: lectureClassificationColor(
               schedule,
-              schedules,
+              accessibleSchedules,
               lectureKeywords,
               lectureKeywordColors,
               kindColors[schedule.kind],
@@ -1299,12 +1400,12 @@ export default function Home() {
         };
       }),
     [
-      activeInstructor,
+      access,
+      accessibleSchedules,
       bulkSelectedScheduleIds,
       groupedCalendarSchedules,
       instructorColors,
-      instructors,
-      isAdmin,
+      visibleInstructors,
       kindColors,
       lectureKeywordColors,
       lectureKeywords,
@@ -1315,7 +1416,7 @@ export default function Home() {
   const todaySchedules = schedulesForDate(
     filteredSchedules,
     TODAY,
-    instructors,
+    visibleInstructors,
   ).filter(
       (item) =>
         item.kind !== "off" &&
@@ -1335,9 +1436,9 @@ export default function Home() {
       schedulesForDate(
         groupedCalendarSchedules,
         mobileSelectedDate,
-        instructors,
+        visibleInstructors,
       ),
-    [groupedCalendarSchedules, instructors, mobileSelectedDate],
+    [groupedCalendarSchedules, mobileSelectedDate, visibleInstructors],
   );
 
   function changeView(view: CalendarView) {
@@ -1477,6 +1578,7 @@ export default function Home() {
   }
 
   function openNewSchedule(date = TODAY, startTime?: string) {
+    if (!canRegister) return;
     const preferredInstructor =
       activeInstructor ||
       (instructorFilter !== "all" ? instructorFilter : instructors[0] || "");
@@ -1534,6 +1636,7 @@ export default function Home() {
   }
 
   function toggleBulkSelectionMode() {
+    if (!canRegister) return;
     if (isBulkSelectionMode) {
       setBulkSelectedDates([]);
       setBulkSelectedScheduleIds([]);
@@ -1544,7 +1647,7 @@ export default function Home() {
   }
 
   function openBulkScheduleEditor() {
-    if (bulkSelectedDates.length === 0) return;
+    if (!canRegister || bulkSelectedDates.length === 0) return;
     const preferredInstructor =
       activeInstructor ||
       (instructorFilter !== "all" ? instructorFilter : instructors[0] || "");
@@ -1575,6 +1678,12 @@ export default function Home() {
   }
 
   function openAssistantForLecture(lecture: Schedule) {
+    if (
+      appRole === "assistant" ||
+      !canManageSchedule(access, lecture, schedules)
+    ) {
+      return;
+    }
     const preferredInstructor =
       (activeInstructor && activeInstructor !== lecture.instructor
         ? activeInstructor
@@ -1626,6 +1735,14 @@ export default function Home() {
         schedule.kind === "lecture" && schedule.assistantRequired,
       modifiedAt: new Date().toISOString(),
     };
+    const isNewSchedule = !schedule.id;
+    const permitted = isNewSchedule
+      ? canCreateSchedule(access, nextSchedule, schedules)
+      : canManageSchedule(access, schedule, schedules);
+    if (!permitted) {
+      setSyncMessage("이 일정을 저장할 권한이 없습니다.");
+      return;
+    }
 
     if (isSupabaseConfigured) {
       setIsSyncing(true);
@@ -1639,7 +1756,10 @@ export default function Home() {
             },
           ]);
         }
-        const [saved] = await saveRemoteSchedules([nextSchedule]);
+        const saved =
+          appRole === "assistant"
+            ? await updateRemoteSchedule(nextSchedule)
+            : (await saveRemoteSchedules([nextSchedule]))[0];
         setSchedules((items) => {
           const exists = items.some((item) => item.id === saved.id);
           return exists
@@ -1672,6 +1792,7 @@ export default function Home() {
     dates: string[],
     parentScheduleIds: Record<string, string>,
   ) {
+    if (!canRegister) return;
     const created = dates.flatMap((date) => {
       const parentScheduleId = parentScheduleIds[date];
       const parentLecture = schedules.find(
@@ -1790,25 +1911,21 @@ export default function Home() {
   }
 
   async function deleteSchedule(schedule: Schedule) {
+    if (!canManageSchedule(access, schedule, schedules)) return;
+    if (
+      !window.confirm(
+        `${schedule.topic || KIND_META[schedule.kind].label} 일정을 삭제할까요?`,
+      )
+    ) {
+      return;
+    }
     if (isSupabaseConfigured) {
       setIsSyncing(true);
       try {
-        if (isAdmin) {
-          await deleteRemoteSchedule(schedule.id);
-          setSchedules((items) =>
-            removeScheduleWithLinkedAssistants(items, schedule.id),
-          );
-        } else if (schedule.instructor === activeInstructor) {
-          const cancelled: Schedule = {
-            ...schedule,
-            status: "cancelled",
-            modifiedAt: new Date().toISOString(),
-          };
-          const [saved] = await saveRemoteSchedules([cancelled]);
-          setSchedules((items) =>
-            items.map((item) => (item.id === saved.id ? saved : item)),
-          );
-        }
+        await deleteRemoteSchedule(schedule.id);
+        setSchedules((items) =>
+          removeScheduleWithLinkedAssistants(items, schedule.id),
+        );
         setSyncMessage("일정 변경이 서버에 반영되었습니다.");
       } catch (error) {
         showSyncError(error, "일정을 삭제하지 못했습니다.");
@@ -1816,17 +1933,9 @@ export default function Home() {
         return;
       }
       setIsSyncing(false);
-    } else if (isAdmin) {
+    } else {
       setSchedules((items) =>
         removeScheduleWithLinkedAssistants(items, schedule.id),
-      );
-    } else if (schedule.instructor === activeInstructor) {
-      setSchedules((items) =>
-        items.map((item) =>
-          item.id === schedule.id
-            ? { ...item, status: "cancelled", modifiedAt: new Date().toISOString() }
-            : item,
-        ),
       );
     }
     setIsEditorOpen(false);
@@ -2291,12 +2400,27 @@ export default function Home() {
           </button>
         </div>
 
-        <button className="primary-action" onClick={openScheduleForVisibleDate}>
-          <Plus size={18} />
-          일정 등록
-        </button>
+        {canRegister && (
+          <button className="primary-action" onClick={openScheduleForVisibleDate}>
+            <Plus size={18} />
+            일정 등록
+          </button>
+        )}
+        {isAdmin && isSupabaseConfigured && (
+          <button
+            type="button"
+            className="access-manager-action"
+            onClick={() => {
+              setAccessManagerError("");
+              setIsAccessManagerOpen(true);
+            }}
+          >
+            <ShieldCheck size={17} />
+            계정 권한
+          </button>
+        )}
 
-        <section className="filter-section">
+        {appRole !== "assistant" && <section className="filter-section">
           <div className="section-label">
             <UsersRound size={15} />
             강사
@@ -2307,14 +2431,14 @@ export default function Home() {
               onChange={(event) => setInstructorFilter(event.target.value)}
             >
               <option value="all">전체 강사</option>
-              {instructors.map((instructor) => (
+              {visibleInstructors.map((instructor) => (
                 <option value={instructor} key={instructor}>
                   {instructor}
                 </option>
               ))}
             </select>
           </label>
-        </section>
+        </section>}
 
         <section className="filter-section instructor-color-section">
           <div className="section-label with-actions">
@@ -2458,7 +2582,7 @@ export default function Home() {
           </small>
         </section>
 
-        <section className="filter-section">
+        {appRole !== "assistant" && <section className="filter-section">
           <div className="section-label with-actions">
             <span className="section-label-title">
               <Filter size={15} />
@@ -2549,7 +2673,7 @@ export default function Home() {
               );
             })}
           </div>
-        </section>
+        </section>}
 
         <section className="filter-section">
           <div className="section-label with-actions">
@@ -2609,7 +2733,7 @@ export default function Home() {
           </small>
         </section>
 
-        <section className="filter-section">
+        {appRole !== "assistant" && <section className="filter-section">
           <div className="section-label with-actions">
             <span className="section-label-title">
               <Link2 size={15} />
@@ -2666,7 +2790,7 @@ export default function Home() {
           <small className="status-filter-help">
             취소되지 않은 연결 보조강의가 한 건 이상이면 배정 완료입니다.
           </small>
-        </section>
+        </section>}
 
         <section className="today-card">
           <span className="eyebrow">오늘의 일정</span>
@@ -2752,16 +2876,14 @@ export default function Home() {
                 <ShieldCheck size={17} />
                 <span>
                   <b>
-                    {currentProfile?.displayName ||
-                      currentProfile?.instructorName ||
-                      currentProfile?.email}
+                    {isAdmin
+                      ? currentProfile?.displayName || currentProfile?.email
+                      : activeInstructor || "강사 연결 필요"}
                   </b>
                   <small>
                     {isAdmin
                       ? "전체 관리자"
-                      : activeInstructor
-                        ? `${activeInstructor} 강사`
-                        : "강사 연결 필요"}
+                      : currentProfile?.displayName || currentProfile?.email}
                   </small>
                 </span>
                 <button
@@ -2781,15 +2903,30 @@ export default function Home() {
                 <ShieldCheck size={17} />
                 <select
                   value={roleKey}
-                  onChange={(event) => setRoleKey(event.target.value as RoleKey)}
+                  onChange={(event) => {
+                    setRoleKey(event.target.value as RoleKey);
+                    setInstructorFilter("all");
+                    setIsBulkSelectionMode(false);
+                    setBulkSelectedDates([]);
+                    setBulkSelectedScheduleIds([]);
+                  }}
                   aria-label="권한 미리보기"
                 >
                   <option value="admin">전체 관리자</option>
-                  {instructors.map((instructor) => (
-                    <option key={instructor} value={`instructor:${instructor}`}>
-                      {instructor} 강사
-                    </option>
-                  ))}
+                  <optgroup label="주강사">
+                    {instructors.map((instructor) => (
+                      <option key={instructor} value={`lead:${instructor}`}>
+                        {instructor}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="보조강사">
+                    {instructors.map((instructor) => (
+                      <option key={instructor} value={`assistant:${instructor}`}>
+                        {instructor}
+                      </option>
+                    ))}
+                  </optgroup>
                 </select>
               </label>
             </>
@@ -2857,16 +2994,18 @@ export default function Home() {
             </div>
 
             <div className="toolbar-actions">
-              <button
-                className={`bulk-select-button ${
-                  isBulkSelectionMode ? "active" : ""
-                }`}
-                aria-pressed={isBulkSelectionMode}
-                onClick={toggleBulkSelectionMode}
-              >
-                <ListPlus size={17} />
-                {isBulkSelectionMode ? "선택 모드 종료" : "여러 항목 선택"}
-              </button>
+              {canRegister && (
+                <button
+                  className={`bulk-select-button ${
+                    isBulkSelectionMode ? "active" : ""
+                  }`}
+                  aria-pressed={isBulkSelectionMode}
+                  onClick={toggleBulkSelectionMode}
+                >
+                  <ListPlus size={17} />
+                  {isBulkSelectionMode ? "선택 모드 종료" : "여러 항목 선택"}
+                </button>
+              )}
               <button
                 className="excel-button"
                 onClick={() => setIsImportOpen(true)}
@@ -3248,7 +3387,10 @@ export default function Home() {
           )}
         </div>
 
-        <nav className="mobile-action-bar" aria-label="모바일 빠른 작업">
+        <nav
+          className={`mobile-action-bar ${canRegister ? "" : "single-action"}`}
+          aria-label="모바일 빠른 작업"
+        >
           <button
             type="button"
             onClick={() => setMobileFiltersOpenWithMotion(true)}
@@ -3256,19 +3398,23 @@ export default function Home() {
             <Filter size={19} />
             <span>필터</span>
           </button>
-          <button type="button" onClick={openScheduleForVisibleDate}>
-            <Plus size={20} />
-            <span>등록</span>
-          </button>
-          <button
-            type="button"
-            className={isBulkSelectionMode ? "active" : ""}
-            aria-pressed={isBulkSelectionMode}
-            onClick={toggleBulkSelectionMode}
-          >
-            <ListPlus size={19} />
-            <span>복수 선택</span>
-          </button>
+          {canRegister && (
+            <button type="button" onClick={openScheduleForVisibleDate}>
+              <Plus size={20} />
+              <span>등록</span>
+            </button>
+          )}
+          {canRegister && (
+            <button
+              type="button"
+              className={isBulkSelectionMode ? "active" : ""}
+              aria-pressed={isBulkSelectionMode}
+              onClick={toggleBulkSelectionMode}
+            >
+              <ListPlus size={19} />
+              <span>복수 선택</span>
+            </button>
+          )}
         </nav>
       </section>
 
@@ -3276,13 +3422,14 @@ export default function Home() {
         <DayScheduleDrawer
           date={dayAgenda.date}
           schedules={dayAgendaSchedules}
-          allSchedules={schedules}
+          allSchedules={accessibleSchedules}
           instructorColors={instructorColors}
           kindColors={kindColors}
           onClose={() => setDayAgenda(null)}
           onCreate={() =>
             openNewSchedule(dayAgenda.date, dayAgenda.suggestedStartTime)
           }
+          canCreate={canRegister}
           onSelect={(schedule) => setDetailScheduleId(schedule.id)}
         />
       )}
@@ -3290,7 +3437,7 @@ export default function Home() {
       {detailSchedule && (
         <ScheduleDetailDrawer
           schedule={detailSchedule}
-          allSchedules={schedules}
+          allSchedules={accessibleSchedules}
           instructorColors={instructorColors}
           kindColors={kindColors}
           canEdit={canEdit(detailSchedule)}
@@ -3308,12 +3455,13 @@ export default function Home() {
         <ScheduleEditor
           key={`${editorSchedule.id || "new"}-${editorSchedule.date}`}
           schedule={editorSchedule}
-          instructors={instructors}
-          mainLectures={mainLectures}
-          allSchedules={schedules}
+          instructors={visibleInstructors}
+          mainLectures={manageableMainLectures}
           bulkDates={bulkEditorDates || undefined}
           kindColors={kindColors}
           isAdmin={isAdmin}
+          role={appRole}
+          coreEditable={canEditScheduleCore(access)}
           editable={canEdit(editorSchedule)}
           currentInstructor={activeInstructor}
           assistantStatus={assistantAssignmentStatus(
@@ -3325,6 +3473,17 @@ export default function Home() {
           onBulkSave={saveBulkSchedules}
           onAddAssistant={openAssistantForLecture}
           onDelete={deleteSchedule}
+        />
+      )}
+
+      {isAccessManagerOpen && (
+        <AccessManagerModal
+          profiles={managedProfiles}
+          instructors={instructors}
+          error={accessManagerError}
+          saving={isSavingAccess}
+          onClose={() => setIsAccessManagerOpen(false)}
+          onSave={saveProfileAccess}
         />
       )}
 
@@ -3643,6 +3802,186 @@ function AuthScreen({
   );
 }
 
+function AccessManagerModal({
+  profiles,
+  instructors,
+  error,
+  saving,
+  onClose,
+  onSave,
+}: {
+  profiles: UserProfile[];
+  instructors: string[];
+  error: string;
+  saving: boolean;
+  onClose: () => void;
+  onSave: (
+    profileId: string,
+    role: StaffRole,
+    instructorName: string,
+  ) => void;
+}) {
+  const staffProfiles = profiles.filter((profile) => profile.role !== "admin");
+  const [drafts, setDrafts] = useState<
+    Record<string, { role: StaffRole; instructorName: string }>
+  >(() =>
+    Object.fromEntries(
+      staffProfiles.map((profile) => [
+        profile.id,
+        {
+          role: profile.role as StaffRole,
+          instructorName: profile.instructorName || "",
+        },
+      ]),
+    ),
+  );
+
+  function updateDraft(
+    profileId: string,
+    patch: Partial<{ role: StaffRole; instructorName: string }>,
+  ) {
+    setDrafts((current) => ({
+      ...current,
+      [profileId]: { ...current[profileId], ...patch },
+    }));
+  }
+
+  return (
+    <div className="modal-layer" role="presentation">
+      <button
+        className="modal-backdrop"
+        aria-label="계정 권한 닫기"
+        onClick={onClose}
+      />
+      <section
+        className="access-manager-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="계정 권한 관리"
+      >
+        <div className="modal-header">
+          <div className="modal-title-row">
+            <div className="modal-icon access">
+              <ShieldCheck size={21} />
+            </div>
+            <div>
+              <span>관리자 설정</span>
+              <h2>계정 권한</h2>
+            </div>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="닫기">
+            <X size={19} />
+          </button>
+        </div>
+
+        <div className="access-manager-body">
+          {staffProfiles.length ? (
+            <div className="access-profile-list">
+              {staffProfiles.map((profile) => {
+                const draft = drafts[profile.id] || {
+                  role: "assistant" as const,
+                  instructorName: "",
+                };
+                const accountName =
+                  profile.displayName || profile.email?.split("@")[0] || "계정";
+                return (
+                  <div className="access-profile-row" key={profile.id}>
+                    <div className="access-profile-identity">
+                      <UserRound size={18} />
+                      <span>
+                        <strong>{accountName}</strong>
+                        <small>{profile.email}</small>
+                      </span>
+                    </div>
+                    <label>
+                      <span>강사</span>
+                      <select
+                        value={draft.instructorName}
+                        disabled={saving}
+                        onChange={(event) =>
+                          updateDraft(profile.id, {
+                            instructorName: event.target.value,
+                          })
+                        }
+                      >
+                        <option value="">선택</option>
+                        {instructors.map((instructor) => (
+                          <option
+                            key={instructor}
+                            value={instructor}
+                            disabled={profiles.some(
+                              (candidate) =>
+                                candidate.id !== profile.id &&
+                                candidate.instructorName === instructor,
+                            )}
+                          >
+                            {instructor}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <span>권한</span>
+                      <select
+                        value={draft.role}
+                        disabled={saving}
+                        onChange={(event) =>
+                          updateDraft(profile.id, {
+                            role: event.target.value as StaffRole,
+                          })
+                        }
+                      >
+                        <option value="lead">주강사</option>
+                        <option value="assistant">보조강사</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="access-profile-save"
+                      aria-label={`${accountName} 권한 저장`}
+                      title="권한 저장"
+                      disabled={saving || !draft.instructorName}
+                      onClick={() =>
+                        onSave(
+                          profile.id,
+                          draft.role,
+                          draft.instructorName,
+                        )
+                      }
+                    >
+                      {saving ? (
+                        <LoaderCircle className="spin" size={17} />
+                      ) : (
+                        <Check size={17} />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="access-manager-empty">
+              <UsersRound size={28} />
+              <strong>등록된 강사 계정이 없습니다.</strong>
+            </div>
+          )}
+          {error && (
+            <p className="access-manager-error" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <div className="modal-footer">
+          <button className="secondary-button" onClick={onClose}>
+            닫기
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function SortableInstructorColorRow({
   instructor,
   color,
@@ -3731,6 +4070,7 @@ function DayScheduleDrawer({
   allSchedules,
   instructorColors,
   kindColors,
+  canCreate,
   onClose,
   onCreate,
   onSelect,
@@ -3740,6 +4080,7 @@ function DayScheduleDrawer({
   allSchedules: Schedule[];
   instructorColors: Record<string, string>;
   kindColors: Record<ScheduleKind, string>;
+  canCreate: boolean;
   onClose: () => void;
   onCreate: () => void;
   onSelect: (schedule: Schedule) => void;
@@ -3855,10 +4196,12 @@ function DayScheduleDrawer({
             닫기
           </button>
           <div className="drawer-footer-spacer" />
-          <button className="primary-button" onClick={onCreate}>
-            <Plus size={17} />
-            등록
-          </button>
+          {canCreate && (
+            <button className="primary-button" onClick={onCreate}>
+              <Plus size={17} />
+              등록
+            </button>
+          )}
         </div>
       </section>
     </div>
@@ -4034,13 +4377,17 @@ function ScheduleDetailDrawer({
             <section className="schedule-detail-section">
               <span>연결 본강의</span>
               <strong>
-                {parentLecture?.topic || "연결된 본강의를 찾을 수 없습니다."}
+                {parentLecture?.topic || schedule.topic || "배정된 본강의"}
               </strong>
-              {parentLecture && (
-                <p>
+              <p>
+                {parentLecture ? (
+                  <>
                   {parentLecture.instructor} · {scheduleTimeLabel(parentLecture)}
-                </p>
-              )}
+                  </>
+                ) : (
+                  scheduleTimeLabel(schedule)
+                )}
+              </p>
             </section>
           )}
 
@@ -4076,10 +4423,11 @@ function ScheduleEditor({
   schedule,
   instructors,
   mainLectures,
-  allSchedules,
   bulkDates,
   kindColors,
   isAdmin,
+  role,
+  coreEditable,
   editable,
   currentInstructor,
   assistantStatus,
@@ -4092,10 +4440,11 @@ function ScheduleEditor({
   schedule: Schedule;
   instructors: string[];
   mainLectures: Schedule[];
-  allSchedules: Schedule[];
   bulkDates?: string[];
   kindColors: Record<ScheduleKind, string>;
   isAdmin: boolean;
+  role: AppRole;
+  coreEditable: boolean;
   editable: boolean;
   currentInstructor?: string;
   assistantStatus: AssistantAssignmentStatus | null;
@@ -4141,7 +4490,7 @@ function ScheduleEditor({
   );
   const currentParentAvailability = parentLectureAvailability(
     form.date,
-    allSchedules,
+    mainLectures,
     schedule.id,
   );
   const hasSelectableMainLectures = availableMainLectures.some(
@@ -4166,6 +4515,7 @@ function ScheduleEditor({
   );
   const needsOtherDescription = isOther && !form.topic?.trim();
   const needsParentLecture =
+    coreEditable &&
     isAssistant &&
     (isBulk ? !hasAllBulkParentLectures : !selectedMainLecture);
   const canSubmit = Boolean(
@@ -4177,7 +4527,10 @@ function ScheduleEditor({
       !hasInvalidTime,
   );
   const arrivalTime = calculateArrival(form.startTime, form.arrivalMinutes);
-  const lockedInstructor = !isAdmin && currentInstructor;
+  const lockedInstructor =
+    !isAdmin && !(role === "lead" && isAssistant)
+      ? currentInstructor
+      : undefined;
 
   function update<K extends keyof Schedule>(key: K, value: Schedule[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -4291,12 +4644,17 @@ function ScheduleEditor({
           </button>
         </div>
 
-        {!editable && (
+        {role === "assistant" && editable ? (
+          <div className="permission-notice">
+            <ShieldCheck size={17} />
+            배정 상태와 메모만 수정할 수 있습니다.
+          </div>
+        ) : !editable ? (
           <div className="permission-notice">
             <ShieldCheck size={17} />
             다른 강사의 일정은 조회만 가능합니다.
           </div>
-        )}
+        ) : null}
 
         <div className="drawer-body">
           <div className="form-section-heading">
@@ -4320,7 +4678,7 @@ function ScheduleEditor({
                   <button
                     key={kind}
                     type="button"
-                    disabled={!editable}
+                    disabled={!editable || !coreEditable}
                     className={active ? "active" : ""}
                     style={
                       {
@@ -4362,7 +4720,7 @@ function ScheduleEditor({
               <div className="assistant-requirement-actions">
                 <button
                   type="button"
-                  disabled={!editable}
+                  disabled={!editable || !coreEditable}
                   className={form.assistantRequired ? "active" : ""}
                   onClick={() => update("assistantRequired", true)}
                 >
@@ -4370,7 +4728,7 @@ function ScheduleEditor({
                 </button>
                 <button
                   type="button"
-                  disabled={!editable}
+                  disabled={!editable || !coreEditable}
                   className={!form.assistantRequired ? "active" : ""}
                   onClick={() => update("assistantRequired", false)}
                 >
@@ -4381,7 +4739,7 @@ function ScheduleEditor({
                 <button
                   type="button"
                   className="secondary-button assistant-add-button"
-                  disabled={!editable}
+                  disabled={!editable || !coreEditable}
                   onClick={() => onAddAssistant(schedule)}
                 >
                   <Plus size={16} />
@@ -4397,7 +4755,11 @@ function ScheduleEditor({
               <UserRound size={16} />
               <select
                 value={lockedInstructor || form.instructor}
-                disabled={!editable || !isAdmin}
+                disabled={
+                  !editable ||
+                  !coreEditable ||
+                  (!isAdmin && !(role === "lead" && isAssistant))
+                }
                 onChange={(event) => update("instructor", event.target.value)}
               >
                 {instructors.map((instructor) => (
@@ -4425,7 +4787,7 @@ function ScheduleEditor({
               <input
                 type="date"
                 value={form.date}
-                disabled={!editable}
+                disabled={!editable || !coreEditable}
                 onChange={(event) => {
                   const date = event.target.value;
                   setForm((current) => {
@@ -4446,7 +4808,7 @@ function ScheduleEditor({
             </label>
           )}
 
-          {isAssistant && (
+          {isAssistant && coreEditable && (
             <div className="parent-lecture-panel">
               <div className="parent-lecture-heading">
                 <div>
@@ -4464,7 +4826,7 @@ function ScheduleEditor({
                     );
                     const availability = parentLectureAvailability(
                       date,
-                      allSchedules,
+                          mainLectures,
                       schedule.id,
                     );
                     return (
@@ -4472,7 +4834,9 @@ function ScheduleEditor({
                         <span>{date}</span>
                         <select
                           value={bulkParentScheduleIds[date] || ""}
-                          disabled={!editable || candidates.length === 0}
+                          disabled={
+                            !editable || !coreEditable || candidates.length === 0
+                          }
                           onChange={(event) =>
                             setBulkParentScheduleIds((current) => ({
                               ...current,
@@ -4502,7 +4866,9 @@ function ScheduleEditor({
                   <span>본강의 선택</span>
                   <select
                     value={selectedMainLecture?.id || ""}
-                    disabled={!editable || !hasSelectableMainLectures}
+                    disabled={
+                      !editable || !coreEditable || !hasSelectableMainLectures
+                    }
                     onChange={(event) => chooseParentLecture(event.target.value)}
                   >
                     <option value="">
@@ -4565,7 +4931,7 @@ function ScheduleEditor({
                   <input
                     type="time"
                     value={form.startTime || ""}
-                    disabled={!editable}
+                    disabled={!editable || !coreEditable}
                     onChange={(event) => {
                       const startTime = event.target.value || undefined;
                       setForm((current) => ({
@@ -4581,7 +4947,7 @@ function ScheduleEditor({
                   <input
                     type="time"
                     value={form.endTime || ""}
-                    disabled={!editable}
+                    disabled={!editable || !coreEditable}
                     onChange={(event) =>
                       update("endTime", event.target.value || undefined)
                     }
@@ -4606,7 +4972,7 @@ function ScheduleEditor({
               <span>지역</span>
               <input
                 value={form.region || ""}
-                disabled={!editable}
+                disabled={!editable || !coreEditable}
                 placeholder="비워두면 지역 미정으로 표시됩니다."
                 onChange={(event) => update("region", event.target.value)}
               />
@@ -4625,7 +4991,7 @@ function ScheduleEditor({
                 </span>
                 <input
                   value={form.topic || ""}
-                  disabled={!editable}
+                  disabled={!editable || !coreEditable}
                   placeholder={
                     isOther
                       ? "예: 팀 회의, 외부 행사, 장비 점검"
@@ -4699,7 +5065,7 @@ function ScheduleEditor({
                       <MapPin size={18} />
                       <input
                         value={form.venue || ""}
-                        disabled={!editable}
+                        disabled={!editable || !coreEditable}
                         placeholder="장소 또는 미정"
                         onChange={(event) => update("venue", event.target.value)}
                       />
@@ -4711,7 +5077,7 @@ function ScheduleEditor({
                       <span>시간대</span>
                       <select
                         value={form.session || deriveSession(form.startTime)}
-                        disabled={!editable}
+                        disabled={!editable || !coreEditable}
                         onChange={(event) => update("session", event.target.value)}
                       >
                         <option value="종일">시간 미정</option>
@@ -4724,7 +5090,7 @@ function ScheduleEditor({
                       <span>도착 준비 시간</span>
                       <select
                         value={form.arrivalMinutes}
-                        disabled={!editable}
+                        disabled={!editable || !coreEditable}
                         onChange={(event) =>
                           update("arrivalMinutes", Number(event.target.value))
                         }
@@ -4793,7 +5159,7 @@ function ScheduleEditor({
         <div className="drawer-footer">
           {!isNew && editable && (
             <button className="danger-button" onClick={() => onDelete(form)}>
-              {isAdmin ? "삭제" : "일정 취소"}
+              삭제
             </button>
           )}
           <div className="drawer-footer-spacer" />

@@ -1,5 +1,6 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import type {
+  AppRole,
   InstructorRecord,
   Schedule,
   UserProfile,
@@ -37,7 +38,7 @@ type ProfileRow = {
   id: string;
   email: string | null;
   display_name: string | null;
-  role: "admin" | "instructor";
+  role: AppRole;
   instructor_name: string | null;
 };
 
@@ -101,6 +102,16 @@ function toScheduleRow(schedule: Schedule) {
   };
 }
 
+function fromProfileRow(row: ProfileRow): UserProfile {
+  return {
+    id: row.id,
+    email: row.email || undefined,
+    displayName: row.display_name || undefined,
+    role: row.role,
+    instructorName: row.instructor_name || undefined,
+  };
+}
+
 export async function loadRemoteWorkspace() {
   const client = requireClient();
   const [scheduleResult, instructorResult, settingsResult] = await Promise.all([
@@ -146,14 +157,36 @@ export async function loadCurrentProfile(userId: string) {
     .single();
 
   if (error) throw error;
-  const row = data as ProfileRow;
-  return {
-    id: row.id,
-    email: row.email || undefined,
-    displayName: row.display_name || undefined,
-    role: row.role,
-    instructorName: row.instructor_name || undefined,
-  } satisfies UserProfile;
+  return fromProfileRow(data as ProfileRow);
+}
+
+export async function loadRemoteProfiles() {
+  const client = requireClient();
+  const { data, error } = await client
+    .from("profiles")
+    .select("id,email,display_name,role,instructor_name")
+    .order("display_name")
+    .order("email");
+
+  if (error) throw error;
+  return (data as ProfileRow[]).map(fromProfileRow);
+}
+
+export async function updateRemoteProfileAccess(
+  profileId: string,
+  role: Exclude<AppRole, "admin">,
+  instructorName: string,
+) {
+  const client = requireClient();
+  const { data, error } = await client
+    .from("profiles")
+    .update({ role, instructor_name: instructorName.trim() })
+    .eq("id", profileId)
+    .select("id,email,display_name,role,instructor_name")
+    .single();
+
+  if (error) throw error;
+  return fromProfileRow(data as ProfileRow);
 }
 
 export async function saveRemoteSchedules(schedules: Schedule[]) {
@@ -167,6 +200,20 @@ export async function saveRemoteSchedules(schedules: Schedule[]) {
 
   if (error) throw error;
   return (data as ScheduleRow[]).map(fromScheduleRow);
+}
+
+export async function updateRemoteSchedule(schedule: Schedule) {
+  const client = requireClient();
+  const { id, ...row } = toScheduleRow(schedule);
+  const { data, error } = await client
+    .from("schedules")
+    .update(row)
+    .eq("id", id)
+    .select()
+    .single();
+
+  if (error) throw error;
+  return fromScheduleRow(data as ScheduleRow);
 }
 
 export async function deleteRemoteSchedule(scheduleId: string) {
