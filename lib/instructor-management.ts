@@ -7,6 +7,25 @@ export type InstructorDeletionImpact = {
   scheduleIds: string[];
 };
 
+export function normalizeInstructorName(value: string) {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+export function instructorNameExists(
+  instructors: string[],
+  candidate: string,
+) {
+  const normalizedCandidate = normalizeInstructorName(candidate).toLocaleLowerCase(
+    "ko-KR",
+  );
+  if (!normalizedCandidate) return false;
+  return instructors.some(
+    (instructor) =>
+      normalizeInstructorName(instructor).toLocaleLowerCase("ko-KR") ===
+      normalizedCandidate,
+  );
+}
+
 export function instructorDeletionImpact(
   schedules: Schedule[],
   instructor: string,

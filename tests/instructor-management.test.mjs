@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   instructorDeletionImpact,
+  instructorNameExists,
+  normalizeInstructorName,
   removeInstructorSchedules,
   removeScheduleWithLinkedAssistants,
 } from "../lib/instructor-management.ts";
@@ -21,6 +23,16 @@ function schedule(id, instructor, kind, parentScheduleId) {
     modifiedAt: "2026-07-21T00:00:00.000Z",
   };
 }
+
+test("manual instructor names are normalized and checked without case", () => {
+  assert.equal(normalizeInstructorName("  김  강사  "), "김 강사");
+  assert.equal(
+    instructorNameExists(["김 강사", "AILEADERS"], " 김   강사 "),
+    true,
+  );
+  assert.equal(instructorNameExists(["AILEADERS"], "aileaders"), true);
+  assert.equal(instructorNameExists(["김 강사"], "이 강사"), false);
+});
 
 test("deleting an instructor removes direct schedules and linked assistants", () => {
   const schedules = [

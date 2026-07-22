@@ -170,6 +170,32 @@ button {
   white-space: nowrap;
 }
 
+.section-icon-action {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  margin: -5px 0 -5px auto;
+  padding: 0;
+  flex: 0 0 auto;
+  place-items: center;
+  color: #637089;
+  background: #f6f8fb;
+  border: 1px solid #dfe4ec;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.section-icon-action:hover:not(:disabled) {
+  color: var(--primary);
+  background: #eef2ff;
+  border-color: #cad4ff;
+}
+
+.section-icon-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .filter-bulk-actions {
   gap: 4px;
   margin-left: auto;
@@ -233,6 +259,76 @@ button {
 .instructor-color-list {
   display: grid;
   gap: 5px;
+}
+
+.instructor-add-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px 34px;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 0 9px;
+}
+
+.instructor-add-form input {
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 14px;
+  background: #fff;
+  border: 1px solid #dce2eb;
+  border-radius: 7px;
+  outline: 0;
+}
+
+.instructor-add-form input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.1);
+}
+
+.instructor-add-form input[aria-invalid="true"] {
+  border-color: #df7680;
+}
+
+.instructor-add-action {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  place-items: center;
+  color: #657188;
+  background: #fff;
+  border: 1px solid #dfe4ec;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.instructor-add-action.submit {
+  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.instructor-add-action:hover:not(:disabled) {
+  border-color: #bfc9dc;
+}
+
+.instructor-add-action.submit:hover:not(:disabled) {
+  background: var(--primary-dark);
+  border-color: var(--primary-dark);
+}
+
+.instructor-add-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.instructor-add-error {
+  grid-column: 1 / -1;
+  color: #bd3f4c;
+  font-weight: 650;
+  font-size: 12px;
 }
 
 .instructor-color-row {

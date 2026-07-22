@@ -51,6 +51,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserPlus,
   UserRound,
   UsersRound,
   X,
@@ -61,6 +62,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type SetStateAction,
 } from "react";
 import type {
@@ -74,6 +76,8 @@ import { loginIdToEmail } from "@/lib/auth-identity";
 import { cascadeCancelledLectureAssistants } from "@/lib/schedule-cancellation";
 import {
   instructorDeletionImpact,
+  instructorNameExists,
+  normalizeInstructorName,
   removeInstructorSchedules,
   removeScheduleWithLinkedAssistants,
 } from "@/lib/instructor-management";
@@ -629,6 +633,10 @@ export default function Home() {
   >([]);
   const [bulkEditorDates, setBulkEditorDates] = useState<string[] | null>(null);
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [isInstructorAddOpen, setIsInstructorAddOpen] = useState(false);
+  const [newInstructorName, setNewInstructorName] = useState("");
+  const [instructorAddError, setInstructorAddError] = useState("");
+  const [isAddingInstructor, setIsAddingInstructor] = useState(false);
   const [importYear, setImportYear] = useState(new Date().getFullYear());
   const [lectureKeywords, setLectureKeywords] = useState<string[]>(
     DEFAULT_LECTURE_KEYWORDS,
@@ -1352,6 +1360,60 @@ export default function Home() {
     const nextOrder = arrayMove(instructors, oldIndex, newIndex);
     setInstructorOrder(nextOrder);
     void persistInstructorConfiguration(nextOrder, instructorColors);
+  }
+
+  function closeInstructorAdd() {
+    if (isAddingInstructor) return;
+    setIsInstructorAddOpen(false);
+    setNewInstructorName("");
+    setInstructorAddError("");
+  }
+
+  async function addInstructor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!isAdmin || isAddingInstructor) return;
+
+    const name = normalizeInstructorName(newInstructorName);
+    if (!name) {
+      setInstructorAddError("강사명을 입력하세요.");
+      return;
+    }
+    if (instructorNameExists(instructors, name)) {
+      setInstructorAddError("이미 등록된 강사명입니다.");
+      return;
+    }
+
+    const nextOrder = [...instructors, name];
+    const nextColors = distributeInstructorColors(
+      nextOrder,
+      instructorColors,
+    );
+    setIsAddingInstructor(true);
+    setInstructorAddError("");
+
+    if (isSupabaseConfigured) setIsSyncing(true);
+    try {
+      if (isSupabaseConfigured) {
+        await saveRemoteInstructors([
+          {
+            name,
+            color: instructorColor(name, nextColors),
+            sortOrder: nextOrder.length - 1,
+          },
+        ]);
+      }
+      setInstructorOrder(nextOrder);
+      setInstructorColors(nextColors);
+      setIsInstructorAddOpen(false);
+      setNewInstructorName("");
+      setSyncMessage(`${name} 강사가 추가되었습니다.`);
+    } catch (error) {
+      setInstructorAddError("강사를 추가하지 못했습니다.");
+      showSyncError(error, "강사를 추가하지 못했습니다.");
+    } finally {
+      setIsAddingInstructor(false);
+      if (isSupabaseConfigured) setIsSyncing(false);
+    }
   }
 
   async function deleteInstructor(instructor: string) {
@@ -2255,10 +2317,76 @@ export default function Home() {
         </section>
 
         <section className="filter-section instructor-color-section">
-          <div className="section-label">
-            <Palette size={15} />
-            강사별 색상
+          <div className="section-label with-actions">
+            <span className="section-label-title">
+              <Palette size={15} />
+              강사별 색상
+            </span>
+            {isAdmin && hydrated && (
+              <button
+                type="button"
+                className="section-icon-action"
+                aria-label="강사 추가"
+                title="강사 추가"
+                disabled={isSyncing || isAddingInstructor}
+                onClick={() => {
+                  setIsInstructorAddOpen(true);
+                  setInstructorAddError("");
+                }}
+              >
+                <UserPlus size={16} />
+              </button>
+            )}
           </div>
+          {isInstructorAddOpen && (
+            <form className="instructor-add-form" onSubmit={addInstructor}>
+              <input
+                autoFocus
+                type="text"
+                value={newInstructorName}
+                maxLength={40}
+                placeholder="강사명"
+                aria-label="새 강사명"
+                aria-invalid={Boolean(instructorAddError)}
+                disabled={isAddingInstructor}
+                onChange={(event) => {
+                  setNewInstructorName(event.target.value);
+                  if (instructorAddError) setInstructorAddError("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") closeInstructorAdd();
+                }}
+              />
+              <button
+                type="submit"
+                className="instructor-add-action submit"
+                aria-label="강사 등록"
+                title="강사 등록"
+                disabled={isAddingInstructor}
+              >
+                {isAddingInstructor ? (
+                  <LoaderCircle className="spin" size={16} />
+                ) : (
+                  <Check size={16} />
+                )}
+              </button>
+              <button
+                type="button"
+                className="instructor-add-action"
+                aria-label="강사 추가 취소"
+                title="취소"
+                disabled={isAddingInstructor}
+                onClick={closeInstructorAdd}
+              >
+                <X size={16} />
+              </button>
+              {instructorAddError && (
+                <small className="instructor-add-error" role="alert">
+                  {instructorAddError}
+                </small>
+              )}
+            </form>
+          )}
           {hydrated ? (
             <DndContext
               sensors={dragSensors}
