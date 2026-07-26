@@ -2,10 +2,13 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import type {
   InstructorRecord,
   Schedule,
+  ScheduleImportFileRecord,
   UserProfile,
   WorkspaceSettings,
 } from "@/lib/schedule-types";
 import { getSupabaseClient } from "@/lib/supabase/client";
+
+const SCHEDULE_IMPORT_BUCKET = "schedule-imports";
 
 type ScheduleRow = {
   id: string;
@@ -45,6 +48,17 @@ type SettingsRow = {
   kind_colors: WorkspaceSettings["kindColors"];
   lecture_keywords: string[];
   lecture_keyword_colors: Record<string, string>;
+};
+
+type ScheduleImportFileRow = {
+  id: string;
+  storage_path: string;
+  original_name: string;
+  content_type: string;
+  file_size: number;
+  instructors: string[];
+  schedule_kinds: Schedule["kind"][];
+  uploaded_at: string;
 };
 
 function requireClient() {
@@ -99,6 +113,62 @@ function toScheduleRow(schedule: Schedule) {
     arrival_minutes: schedule.arrivalMinutes,
     source: schedule.source === "excel" ? "excel" : "manual",
   };
+}
+
+function fromScheduleImportFileRow(
+  row: ScheduleImportFileRow,
+): ScheduleImportFileRecord {
+  return {
+    id: row.id,
+    storagePath: row.storage_path,
+    originalName: row.original_name,
+    contentType: row.content_type,
+    fileSize: Number(row.file_size),
+    instructors: row.instructors || [],
+    scheduleKinds: row.schedule_kinds || [],
+    uploadedAt: row.uploaded_at,
+  };
+}
+
+function replacementKey(fileName: string) {
+  return fileName.normalize("NFKC").trim().toLocaleLowerCase("ko-KR");
+}
+
+function scheduleImportScope(schedules: Schedule[]) {
+  const instructors = Array.from(
+    new Set(
+      schedules
+        .map((schedule) => schedule.instructor.trim())
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => a.localeCompare(b, "ko-KR"));
+  const scheduleKinds = Array.from(
+    new Set(schedules.map((schedule) => schedule.kind)),
+  ).sort();
+
+  return {
+    instructors,
+    scheduleKinds,
+    signature: JSON.stringify({
+      instructors: instructors.map((name) =>
+        name.normalize("NFKC").toLocaleLowerCase("ko-KR"),
+      ),
+      scheduleKinds,
+    }),
+  };
+}
+
+function importObjectPath(file: File) {
+  const extension = file.name.toLocaleLowerCase("en-US").endsWith(".xlsm")
+    ? "xlsm"
+    : "xlsx";
+  const now = new Date();
+  const folder = [
+    now.getUTCFullYear(),
+    String(now.getUTCMonth() + 1).padStart(2, "0"),
+    String(now.getUTCDate()).padStart(2, "0"),
+  ].join("/");
+  return `${folder}/${crypto.randomUUID()}.${extension}`;
 }
 
 export async function loadRemoteWorkspace() {
@@ -210,6 +280,151 @@ export async function saveRemoteWorkspaceSettings(
       lecture_keyword_colors: settings.lectureKeywordColors,
     })
     .eq("id", "default");
+  if (error) throw error;
+}
+
+export async function loadScheduleImportFiles() {
+  const client = requireClient();
+  const { data, error } = await client
+    .from("schedule_import_files")
+    .select(
+      "id,storage_path,original_name,content_type,file_size,instructors,schedule_kinds,uploaded_at",
+    )
+    .order("uploaded_at", { ascending: false })
+    .limit(500);
+
+  if (error) throw error;
+  return (data as ScheduleImportFileRow[]).map(fromScheduleImportFileRow);
+}
+
+export async function archiveScheduleImportFile(
+  file: File,
+  importedSchedules: Schedule[],
+) {
+  const client = requireClient();
+  const scope = scheduleImportScope(importedSchedules);
+  if (scope.instructors.length === 0 || scope.scheduleKinds.length === 0) {
+    throw new Error("원본 파일에 연결할 일정 범위를 찾지 못했습니다.");
+  }
+  if (file.size < 1 || file.size > 26_214_400) {
+    throw new Error("원본 엑셀 파일은 25MB 이하만 보관할 수 있습니다.");
+  }
+
+  const objectPath = importObjectPath(file);
+  const normalizedName = replacementKey(file.name);
+  const contentType =
+    file.type ||
+    (file.name.toLocaleLowerCase("en-US").endsWith(".xlsm")
+      ? "application/vnd.ms-excel.sheet.macroenabled.12"
+      : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
+  const [sameNameResult, sameScopeResult] = await Promise.all([
+    client
+      .from("schedule_import_files")
+      .select("id,storage_path")
+      .eq("replacement_key", normalizedName),
+    client
+      .from("schedule_import_files")
+      .select("id,storage_path")
+      .eq("scope_signature", scope.signature),
+  ]);
+  if (sameNameResult.error) throw sameNameResult.error;
+  if (sameScopeResult.error) throw sameScopeResult.error;
+
+  const previousFiles = Array.from(
+    new Map(
+      [...sameNameResult.data, ...sameScopeResult.data].map((item) => [
+        item.id,
+        item as { id: string; storage_path: string },
+      ]),
+    ).values(),
+  );
+
+  const uploadResult = await client.storage
+    .from(SCHEDULE_IMPORT_BUCKET)
+    .upload(objectPath, file, {
+      contentType,
+      upsert: false,
+    });
+  if (uploadResult.error) throw uploadResult.error;
+
+  const insertResult = await client
+    .from("schedule_import_files")
+    .insert({
+      storage_path: objectPath,
+      original_name: file.name,
+      replacement_key: normalizedName,
+      content_type: contentType,
+      file_size: file.size,
+      instructors: scope.instructors,
+      schedule_kinds: scope.scheduleKinds,
+      scope_signature: scope.signature,
+    })
+    .select(
+      "id,storage_path,original_name,content_type,file_size,instructors,schedule_kinds,uploaded_at",
+    )
+    .single();
+
+  if (insertResult.error) {
+    await client.storage.from(SCHEDULE_IMPORT_BUCKET).remove([objectPath]);
+    throw insertResult.error;
+  }
+
+  let cleanupWarning = "";
+  if (previousFiles.length > 0) {
+    const storageResult = await client.storage
+      .from(SCHEDULE_IMPORT_BUCKET)
+      .remove(previousFiles.map((item) => item.storage_path));
+
+    if (storageResult.error) {
+      cleanupWarning = `이전 원본 정리 실패: ${storageResult.error.message}`;
+    } else {
+      const deleteResult = await client
+        .from("schedule_import_files")
+        .delete()
+        .in(
+          "id",
+          previousFiles.map((item) => item.id),
+        );
+      if (deleteResult.error) {
+        cleanupWarning = `이전 원본 기록 정리 실패: ${deleteResult.error.message}`;
+      }
+    }
+  }
+
+  return {
+    record: fromScheduleImportFileRow(
+      insertResult.data as ScheduleImportFileRow,
+    ),
+    replacedCount: cleanupWarning ? 0 : previousFiles.length,
+    cleanupWarning,
+  };
+}
+
+export async function downloadScheduleImportFile(
+  record: ScheduleImportFileRecord,
+) {
+  const client = requireClient();
+  const { data, error } = await client.storage
+    .from(SCHEDULE_IMPORT_BUCKET)
+    .download(record.storagePath);
+  if (error) throw error;
+  return data;
+}
+
+export async function deleteScheduleImportFile(
+  record: ScheduleImportFileRecord,
+) {
+  const client = requireClient();
+  const storageResult = await client.storage
+    .from(SCHEDULE_IMPORT_BUCKET)
+    .remove([record.storagePath]);
+  if (storageResult.error) throw storageResult.error;
+
+  const { error } = await client
+    .from("schedule_import_files")
+    .delete()
+    .eq("id", record.id);
   if (error) throw error;
 }
 

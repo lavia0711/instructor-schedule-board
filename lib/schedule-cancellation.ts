@@ -3,7 +3,7 @@ import type { Schedule } from "@/lib/schedule-types";
 export function cascadeCancelledLectureAssistants(
   schedules: Schedule[],
   modifiedAt = new Date().toISOString(),
-) {
+): Schedule[] {
   const cancelledLectureIds = new Set(
     schedules
       .filter(

@@ -46,3 +46,14 @@ export type WorkspaceSettings = {
   lectureKeywords: string[];
   lectureKeywordColors: Record<string, string>;
 };
+
+export type ScheduleImportFileRecord = {
+  id: string;
+  storagePath: string;
+  originalName: string;
+  contentType: string;
+  fileSize: number;
+  instructors: string[];
+  scheduleKinds: ScheduleKind[];
+  uploadedAt: string;
+};
