@@ -1,3 +1,4 @@
+-- Archive imported Excel sources for administrator-only retrieval.
 create table public.schedule_import_files (
   id uuid primary key default gen_random_uuid(),
   storage_path text not null unique
