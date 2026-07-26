@@ -3,11 +3,39 @@ import test from "node:test";
 
 import {
   assignedAssistantNames,
+  assistantDraftFromLecture,
   assistantAssignmentStatus,
   groupLinkedAssistantSchedules,
   normalizeAssistantRequirement,
+  parentLectureAvailability,
   preserveImportedAssistantRequirement,
+  preserveImportedLectureClassification,
 } from "../lib/assistant-assignment.ts";
+
+test("adding an assistant from a lecture keeps the lecture as its parent", () => {
+  const lecture = schedule({
+    id: "lecture-july-7",
+    date: "2026-07-07",
+    instructor: "본 강사",
+    topic: "제미나이 실무",
+    region: "서울",
+    venue: "교육장",
+  });
+
+  const draft = assistantDraftFromLecture(
+    lecture,
+    "보조 강사",
+    "2026-07-21T00:00:00.000Z",
+  );
+
+  assert.equal(draft.id, "");
+  assert.equal(draft.kind, "assistant");
+  assert.equal(draft.parentScheduleId, lecture.id);
+  assert.equal(draft.date, "2026-07-07");
+  assert.equal(draft.instructor, "보조 강사");
+  assert.equal(draft.topic, lecture.topic);
+  assert.equal(lecture.kind, "lecture");
+});
 
 function schedule(overrides = {}) {
   return {
@@ -143,6 +171,54 @@ test("Excel updates preserve a user's not-required decision", () => {
     preserveImportedAssistantRequirement(imported).assistantRequired,
     true,
   );
+});
+
+test("Excel updates do not downgrade an existing lecture to other", () => {
+  const previous = schedule({ assistantRequired: false });
+  const imported = schedule({
+    kind: "other",
+    assistantRequired: false,
+    source: "excel",
+  });
+
+  const merged = preserveImportedLectureClassification(imported, previous);
+  assert.equal(merged.kind, "lecture");
+  assert.equal(merged.assistantRequired, false);
+  assert.equal(
+    preserveImportedLectureClassification(imported).kind,
+    "other",
+  );
+});
+
+test("parent lecture availability explains excluded same-date schedules", () => {
+  const main = schedule();
+  assert.equal(
+    parentLectureAvailability(main.date, [main]),
+    "available",
+  );
+  assert.equal(
+    parentLectureAvailability(main.date, [
+      schedule({ status: "cancelled" }),
+    ]),
+    "cancelled_only",
+  );
+  assert.equal(
+    parentLectureAvailability(main.date, [schedule({ kind: "other" })]),
+    "non_lecture_only",
+  );
+  assert.equal(
+    parentLectureAvailability(main.date, [
+      schedule({ status: "cancelled" }),
+      schedule({ id: "other-1", kind: "other" }),
+      schedule({ id: "active-1", status: "pending" }),
+    ]),
+    "available",
+  );
+  assert.equal(
+    parentLectureAvailability(main.date, [main], main.id),
+    "empty",
+  );
+  assert.equal(parentLectureAvailability(main.date, []), "empty");
 });
 
 test("old local lectures default to required and non-lectures cannot require", () => {

@@ -73,8 +73,24 @@ import type {
 import { formatAuthError } from "@/lib/auth-error";
 import { cascadeCancelledLectureAssistants } from "@/lib/schedule-cancellation";
 import {
+  instructorDeletionImpact,
+  removeInstructorSchedules,
+  removeScheduleWithLinkedAssistants,
+} from "@/lib/instructor-management";
+import {
+  promoteImportedLectureClassifications,
+} from "@/lib/lecture-classification";
+import {
+  distributeInstructorColors,
+  ensureLectureKeywordColors,
+  instructorColor,
+  lectureClassificationColor,
+  lectureKeywordColorKey,
+} from "@/lib/schedule-colors";
+import {
   calendarDisplayView,
   logicalCalendarView,
+  registrationDate,
   type CalendarView,
 } from "@/lib/calendar-responsive";
 import {
@@ -94,11 +110,15 @@ import {
 } from "@/lib/schedule-filters";
 import {
   assignedAssistantNames,
+  assistantDraftFromLecture,
   assistantAssignmentStatus,
   groupLinkedAssistantSchedules,
   normalizeAssistantRequirement,
+  parentLectureAvailability,
   preserveImportedAssistantRequirement,
+  preserveImportedLectureClassification,
   type AssistantAssignmentStatus,
+  type ParentLectureAvailability,
 } from "@/lib/assistant-assignment";
 import {
   getSupabaseClient,
@@ -106,6 +126,7 @@ import {
 } from "@/lib/supabase/client";
 import {
   archiveScheduleImportFile,
+  deleteRemoteInstructor,
   deleteScheduleImportFile,
   deleteRemoteSchedule,
   downloadScheduleImportFile,
@@ -137,6 +158,8 @@ const COLOR_STORAGE_KEY = "lecture-schedule-instructor-colors-v1";
 const KIND_COLOR_STORAGE_KEY = "lecture-schedule-kind-colors-v1";
 const INSTRUCTOR_ORDER_STORAGE_KEY = "lecture-schedule-instructor-order-v1";
 const LECTURE_KEYWORDS_STORAGE_KEY = "lecture-schedule-import-keywords-v1";
+const LECTURE_KEYWORD_COLORS_STORAGE_KEY =
+  "lecture-schedule-import-keyword-colors-v1";
 const TODAY = isoFromLocalDate(new Date());
 const CORE_INSTRUCTORS: readonly string[] = [];
 
@@ -154,7 +177,7 @@ const KIND_META: Record<
 const STATUS_META: Record<ScheduleStatus, { label: string; color: string }> = {
   confirmed: { label: "확정", color: "#1f9d73" },
   pending: { label: "확인 필요", color: "#e58b22" },
-  cancelled: { label: "취소", color: "#df4b56" },
+  cancelled: { label: "취소", color: "#7b8494" },
 };
 
 const ASSISTANT_ASSIGNMENT_META: Record<
@@ -166,9 +189,10 @@ const ASSISTANT_ASSIGNMENT_META: Record<
   not_required: { label: "보조 불필요", color: "#64748b" },
 };
 
-const ASSISTANT_ASSIGNMENT_STATUSES = Object.keys(
-  ASSISTANT_ASSIGNMENT_META,
-) as AssistantAssignmentStatus[];
+const FILTERABLE_ASSISTANT_STATUSES: AssistantAssignmentStatus[] = [
+  "unassigned",
+  "assigned",
+];
 
 function assistantSummaryValue(
   status: AssistantAssignmentStatus | null,
@@ -189,40 +213,6 @@ const DEFAULT_KIND_COLORS: Record<ScheduleKind, string> = {
 };
 
 const INSTRUCTOR_COLOR_OVERRIDES: Record<string, string> = {};
-
-const INSTRUCTOR_COLOR_PALETTE = [
-  "#0369a1",
-  "#4338ca",
-  "#6d28d9",
-  "#a21caf",
-  "#be123c",
-  "#b45309",
-  "#3f6212",
-  "#047857",
-  "#0e7490",
-  "#1d4ed8",
-  "#9f1239",
-  "#92400e",
-];
-
-function instructorColor(
-  instructor: string,
-  customColors?: Record<string, string>,
-) {
-  const normalized = instructor.trim();
-  if (customColors?.[normalized]) {
-    return customColors[normalized];
-  }
-  if (INSTRUCTOR_COLOR_OVERRIDES[normalized]) {
-    return INSTRUCTOR_COLOR_OVERRIDES[normalized];
-  }
-
-  let hash = 0;
-  for (const character of normalized) {
-    hash = (hash * 31 + (character.codePointAt(0) ?? 0)) >>> 0;
-  }
-  return INSTRUCTOR_COLOR_PALETTE[hash % INSTRUCTOR_COLOR_PALETTE.length];
-}
 
 function isoFromLocalDate(date: Date) {
   const year = date.getFullYear();
@@ -291,6 +281,30 @@ function parentLectureLabel(schedule: Schedule) {
     .join(" · ");
 }
 
+function parentLectureAvailabilityMessage(
+  availability: ParentLectureAvailability,
+) {
+  if (availability === "cancelled_only") {
+    return "취소된 본강의만 있어 연결할 수 없습니다.";
+  }
+  if (availability === "non_lecture_only") {
+    return "같은 날짜에 기타 일정만 있습니다. 연결하려는 일정이라면 종류를 본강의로 변경해주세요.";
+  }
+  return "이 날짜에는 등록된 본강의가 없습니다.";
+}
+
+function parentLectureAvailabilityOptionLabel(
+  availability: ParentLectureAvailability,
+) {
+  if (availability === "cancelled_only") {
+    return "취소된 본강의만 있습니다";
+  }
+  if (availability === "non_lecture_only") {
+    return "기타로 분류된 일정만 있습니다";
+  }
+  return "이 날짜에는 본강의가 없습니다";
+}
+
 function scheduleIdentityKey(schedule: Schedule) {
   const untimedSession =
     schedule.startTime || schedule.endTime
@@ -311,6 +325,7 @@ function scheduleSlotKey(schedule: Schedule) {
   return [
     schedule.date,
     schedule.instructor.trim(),
+    schedule.kind,
     schedule.session || deriveSession(schedule.startTime),
   ]
     .join("|")
@@ -367,7 +382,7 @@ function classifyImportCandidate(
 
   const exactIdentityMatch = identityMatches[0];
   if (exactIdentityMatch) {
-    const nextSchedule = preserveImportedAssistantRequirement(
+    const nextSchedule = preserveImportedLectureClassification(
       schedule,
       exactIdentityMatch,
     );
@@ -414,7 +429,7 @@ function classifyImportCandidate(
     };
   }
   if (slotMatches.length === 1) {
-    const nextSchedule = preserveImportedAssistantRequirement(
+    const nextSchedule = preserveImportedLectureClassification(
       schedule,
       slotMatches[0],
     );
@@ -615,7 +630,7 @@ export default function Home() {
   ]);
   const [assistantFilters, setAssistantFilters] = useState<
     AssistantAssignmentStatus[]
-  >([...ASSISTANT_ASSIGNMENT_STATUSES]);
+  >([...FILTERABLE_ASSISTANT_STATUSES]);
   const [editorSchedule, setEditorSchedule] = useState<Schedule | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [isBulkSelectionMode, setIsBulkSelectionMode] = useState(false);
@@ -629,6 +644,9 @@ export default function Home() {
   const [lectureKeywords, setLectureKeywords] = useState<string[]>(
     DEFAULT_LECTURE_KEYWORDS,
   );
+  const [lectureKeywordColors, setLectureKeywordColors] = useState<
+    Record<string, string>
+  >(() => ensureLectureKeywordColors(DEFAULT_LECTURE_KEYWORDS, {}));
   const [lectureKeywordInput, setLectureKeywordInput] = useState("");
   const [importCandidates, setImportCandidates] = useState<ImportCandidate[]>([]);
   const [importFileName, setImportFileName] = useState("");
@@ -709,20 +727,36 @@ export default function Home() {
       loadRemoteWorkspace(),
       loadCurrentProfile(userId),
     ]);
-    setSchedules(workspace.schedules);
-    setInstructorOrder(workspace.instructors.map((item) => item.name));
-    setInstructorColors({
-      ...INSTRUCTOR_COLOR_OVERRIDES,
-      ...Object.fromEntries(
-        workspace.instructors.map((item) => [item.name, item.color]),
-      ),
-    });
+    const remoteInstructorOrder = workspace.instructors.map((item) => item.name);
+    const remoteInstructorColors = distributeInstructorColors(
+      remoteInstructorOrder,
+      {
+        ...INSTRUCTOR_COLOR_OVERRIDES,
+        ...Object.fromEntries(
+          workspace.instructors.map((item) => [item.name, item.color]),
+        ),
+      },
+    );
+    const remoteLectureKeywords = normalizeLectureKeywords(
+      workspace.settings.lectureKeywords,
+    );
+    const classificationRepair = promoteImportedLectureClassifications(
+      workspace.schedules,
+      remoteLectureKeywords,
+    );
+    setSchedules(classificationRepair.schedules);
+    setInstructorOrder(remoteInstructorOrder);
+    setInstructorColors(remoteInstructorColors);
     setKindColors({
       ...DEFAULT_KIND_COLORS,
       ...workspace.settings.kindColors,
     });
-    setLectureKeywords(
-      normalizeLectureKeywords(workspace.settings.lectureKeywords),
+    setLectureKeywords(remoteLectureKeywords);
+    setLectureKeywordColors(
+      ensureLectureKeywordColors(
+        remoteLectureKeywords,
+        workspace.settings.lectureKeywordColors,
+      ),
     );
     setCurrentProfile(profile);
     setRoleKey(
@@ -730,23 +764,55 @@ export default function Home() {
         ? "admin"
         : `instructor:${profile.instructorName || ""}`,
     );
+    if (
+      profile.role === "admin" &&
+      classificationRepair.promotedSchedules.length > 0
+    ) {
+      try {
+        const savedSchedules = await saveRemoteSchedules(
+          classificationRepair.promotedSchedules,
+        );
+        const savedById = new Map(
+          savedSchedules.map((schedule) => [schedule.id, schedule]),
+        );
+        setSchedules((current) =>
+          current.map((schedule) => savedById.get(schedule.id) || schedule),
+        );
+        setSyncMessage(
+          `${savedSchedules.length}개 기존 엑셀 일정을 본강의로 다시 분류했습니다.`,
+        );
+      } catch (error) {
+        setSyncMessage(
+          error instanceof Error
+            ? `기존 본강의 분류 저장 실패: ${error.message}`
+            : "기존 본강의 분류를 서버에 저장하지 못했습니다.",
+        );
+      }
+    }
     setHydrated(true);
   }, [setSchedules]);
 
   useEffect(() => {
     if (isSupabaseConfigured) return;
     const timer = window.setTimeout(() => {
+      let restoredSchedules: Schedule[] = [];
+      let restoredScheduleInstructors: string[] = [];
+      let restoredInstructorOrder = [...CORE_INSTRUCTORS];
+      let restoredLectureKeywords = [...DEFAULT_LECTURE_KEYWORDS];
       const saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved) {
         try {
           const savedSchedules = JSON.parse(saved) as Schedule[];
-          setSchedules(
-            (Array.isArray(savedSchedules) ? savedSchedules : [])
-              .filter((schedule) => schedule.source !== "sample")
-              .map(normalizeAssistantRequirement),
+          restoredSchedules = (
+            Array.isArray(savedSchedules) ? savedSchedules : []
+          )
+            .filter((schedule) => schedule.source !== "sample")
+            .map(normalizeAssistantRequirement);
+          restoredScheduleInstructors = restoredSchedules.map(
+            (schedule) => schedule.instructor,
           );
         } catch {
-          setSchedules([]);
+          restoredSchedules = [];
         }
       }
       const savedColors = window.localStorage.getItem(COLOR_STORAGE_KEY);
@@ -778,7 +844,8 @@ export default function Home() {
       );
       if (savedInstructorOrder) {
         try {
-          setInstructorOrder(JSON.parse(savedInstructorOrder) as string[]);
+          restoredInstructorOrder = JSON.parse(savedInstructorOrder) as string[];
+          setInstructorOrder(restoredInstructorOrder);
         } catch {
           setInstructorOrder([...CORE_INSTRUCTORS]);
         }
@@ -788,13 +855,43 @@ export default function Home() {
       );
       if (savedLectureKeywords) {
         try {
-          setLectureKeywords(
-            normalizeLectureKeywords(JSON.parse(savedLectureKeywords)),
+          restoredLectureKeywords = normalizeLectureKeywords(
+            JSON.parse(savedLectureKeywords),
           );
+          setLectureKeywords(restoredLectureKeywords);
         } catch {
           setLectureKeywords([...DEFAULT_LECTURE_KEYWORDS]);
         }
       }
+      const savedLectureKeywordColors = window.localStorage.getItem(
+        LECTURE_KEYWORD_COLORS_STORAGE_KEY,
+      );
+      if (savedLectureKeywordColors) {
+        try {
+          setLectureKeywordColors(
+            JSON.parse(savedLectureKeywordColors) as Record<string, string>,
+          );
+        } catch {
+          setLectureKeywordColors(
+            ensureLectureKeywordColors(DEFAULT_LECTURE_KEYWORDS, {}),
+          );
+        }
+      }
+      const restoredInstructors = Array.from(
+        new Set([...restoredInstructorOrder, ...restoredScheduleInstructors]),
+      );
+      setInstructorColors((current) =>
+        distributeInstructorColors(restoredInstructors, current),
+      );
+      setLectureKeywordColors((current) =>
+        ensureLectureKeywordColors(restoredLectureKeywords, current),
+      );
+      setSchedules(
+        promoteImportedLectureClassifications(
+          restoredSchedules,
+          restoredLectureKeywords,
+        ).schedules,
+      );
       setHydrated(true);
     }, 0);
     return () => window.clearTimeout(timer);
@@ -921,6 +1018,15 @@ export default function Home() {
     }
   }, [hydrated, lectureKeywords]);
 
+  useEffect(() => {
+    if (hydrated && !isSupabaseConfigured) {
+      window.localStorage.setItem(
+        LECTURE_KEYWORD_COLORS_STORAGE_KEY,
+        JSON.stringify(lectureKeywordColors),
+      );
+    }
+  }, [hydrated, lectureKeywordColors]);
+
   const availableInstructors = useMemo(
     () =>
       Array.from(
@@ -940,6 +1046,7 @@ export default function Home() {
     ],
     [availableInstructors, instructorOrder],
   );
+
   const colorSettingInstructors =
     instructorFilter === "all"
       ? instructors
@@ -1056,6 +1163,7 @@ export default function Home() {
   async function persistWorkspaceSettings(
     nextKindColors: Record<ScheduleKind, string>,
     nextLectureKeywords: string[],
+    nextLectureKeywordColors: Record<string, string>,
   ) {
     if (!isSupabaseConfigured || !isAdmin) return;
     setIsSyncing(true);
@@ -1063,6 +1171,7 @@ export default function Home() {
       await saveRemoteWorkspaceSettings({
         kindColors: nextKindColors,
         lectureKeywords: nextLectureKeywords,
+        lectureKeywordColors: nextLectureKeywordColors,
       });
       setSyncMessage("공용 화면 설정이 서버에 저장되었습니다.");
     } catch (error) {
@@ -1116,12 +1225,13 @@ export default function Home() {
     });
     const passesAssistantFilter = (schedule: Schedule) => {
       if (
-        assistantFilters.length === ASSISTANT_ASSIGNMENT_STATUSES.length
+        assistantFilters.length === FILTERABLE_ASSISTANT_STATUSES.length
       ) {
         return true;
       }
       const assignment = assistantAssignmentStatus(schedule, schedules);
-      return assignment !== null && assistantFilters.includes(assignment);
+      if (assignment === null || assignment === "not_required") return true;
+      return assistantFilters.includes(assignment);
     };
     const passesLectureTopicFilter = (schedule: Schedule) =>
       schedule.kind !== "lecture" ||
@@ -1172,7 +1282,7 @@ export default function Home() {
         ]),
       ) as Record<ScheduleStatus, number>,
       assistantCounts: Object.fromEntries(
-        ASSISTANT_ASSIGNMENT_STATUSES.map((status) => [
+        FILTERABLE_ASSISTANT_STATUSES.map((status) => [
           status,
           assistantCountSource.filter(
             (schedule) =>
@@ -1244,7 +1354,13 @@ export default function Home() {
           ],
           extendedProps: {
             schedule,
-            kindColor: kindColors[schedule.kind],
+            courseColor: lectureClassificationColor(
+              schedule,
+              schedules,
+              lectureKeywords,
+              lectureKeywordColors,
+              kindColors[schedule.kind],
+            ),
             assistantStatus,
             assistantNames,
           },
@@ -1258,6 +1374,8 @@ export default function Home() {
       instructors,
       isAdmin,
       kindColors,
+      lectureKeywordColors,
+      lectureKeywords,
       schedules,
     ],
   );
@@ -1371,6 +1489,63 @@ export default function Home() {
     void persistInstructorConfiguration(nextOrder, instructorColors);
   }
 
+  async function deleteInstructor(instructor: string) {
+    if (!isAdmin) return;
+    const impact = instructorDeletionImpact(schedules, instructor);
+    const detail = impact.totalScheduleCount
+      ? [
+          `해당 강사의 일정 ${impact.directScheduleCount}건`,
+          impact.linkedAssistantCount
+            ? `연결된 다른 강사의 보조강의 ${impact.linkedAssistantCount}건`
+            : "",
+          `총 ${impact.totalScheduleCount}건이 함께 삭제됩니다.`,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : "등록된 일정은 없습니다.";
+    if (
+      !window.confirm(
+        `${instructor} 강사를 삭제할까요?\n\n${detail}\n삭제한 내용은 복구할 수 없습니다.`,
+      )
+    ) {
+      return;
+    }
+
+    if (isSupabaseConfigured) {
+      setIsSyncing(true);
+      try {
+        await deleteRemoteInstructor(instructor);
+        setSyncMessage(`${instructor} 강사와 관련 일정을 삭제했습니다.`);
+      } catch (error) {
+        showSyncError(error, "강사를 삭제하지 못했습니다.");
+        setIsSyncing(false);
+        return;
+      }
+      setIsSyncing(false);
+    }
+
+    const deletedIds = new Set(impact.scheduleIds);
+    setSchedules((items) => removeInstructorSchedules(items, instructor));
+    setInstructorOrder((items) =>
+      items.filter((item) => item !== instructor),
+    );
+    setInstructorColors((current) =>
+      Object.fromEntries(
+        Object.entries(current).filter(([name]) => name !== instructor),
+      ),
+    );
+    setInstructorFilter((current) =>
+      current === instructor ? "all" : current,
+    );
+    setBulkSelectedScheduleIds((current) =>
+      current.filter((id) => !deletedIds.has(id)),
+    );
+    if (editorSchedule && deletedIds.has(editorSchedule.id)) {
+      setIsEditorOpen(false);
+      setEditorSchedule(null);
+    }
+  }
+
   function openNewSchedule(date = TODAY, startTime?: string) {
     const preferredInstructor =
       activeInstructor ||
@@ -1395,13 +1570,13 @@ export default function Home() {
 
   function openScheduleForVisibleDate() {
     const calendarDate = calendarRef.current?.getApi().getDate();
-    openNewSchedule(
-      calendarView === "dayGridMonth"
-        ? mobileSelectedDate
-        : calendarDate
-          ? isoFromLocalDate(calendarDate)
-          : TODAY,
-    );
+    openNewSchedule(registrationDate({
+      view: calendarView,
+      mobile: isMobileLayout,
+      mobileSelectedDate,
+      calendarDate: calendarDate ? isoFromLocalDate(calendarDate) : undefined,
+      today: TODAY,
+    }));
   }
 
   function toggleBulkDate(date: string) {
@@ -1452,6 +1627,24 @@ export default function Home() {
       return;
     }
     setEditorSchedule(schedule);
+    setBulkEditorDates(null);
+    setIsEditorOpen(true);
+  }
+
+  function openAssistantForLecture(lecture: Schedule) {
+    const preferredInstructor =
+      (activeInstructor && activeInstructor !== lecture.instructor
+        ? activeInstructor
+        : undefined) ||
+      (instructorFilter !== "all" && instructorFilter !== lecture.instructor
+        ? instructorFilter
+        : undefined) ||
+      instructors.find((instructor) => instructor !== lecture.instructor) ||
+      activeInstructor ||
+      lecture.instructor;
+    setEditorSchedule(
+      assistantDraftFromLecture(lecture, preferredInstructor),
+    );
     setBulkEditorDates(null);
     setIsEditorOpen(true);
   }
@@ -1663,7 +1856,7 @@ export default function Home() {
         if (isAdmin) {
           await deleteRemoteSchedule(schedule.id);
           setSchedules((items) =>
-            items.filter((item) => item.id !== schedule.id),
+            removeScheduleWithLinkedAssistants(items, schedule.id),
           );
         } else if (schedule.instructor === activeInstructor) {
           const cancelled: Schedule = {
@@ -1684,7 +1877,9 @@ export default function Home() {
       }
       setIsSyncing(false);
     } else if (isAdmin) {
-      setSchedules((items) => items.filter((item) => item.id !== schedule.id));
+      setSchedules((items) =>
+        removeScheduleWithLinkedAssistants(items, schedule.id),
+      );
     } else if (schedule.instructor === activeInstructor) {
       setSchedules((items) =>
         items.map((item) =>
@@ -1853,8 +2048,51 @@ export default function Home() {
 
   function applyLectureKeywords(nextKeywords: string[]) {
     const normalizedKeywords = normalizeLectureKeywords(nextKeywords);
+    const nextKeywordColors = ensureLectureKeywordColors(
+      normalizedKeywords,
+      lectureKeywordColors,
+    );
+    const classificationRepair = promoteImportedLectureClassifications(
+      schedules,
+      normalizedKeywords,
+    );
     setLectureKeywords(normalizedKeywords);
-    void persistWorkspaceSettings(kindColors, normalizedKeywords);
+    setLectureKeywordColors(nextKeywordColors);
+    if (classificationRepair.promotedSchedules.length > 0) {
+      setSchedules(classificationRepair.schedules);
+    }
+    if (isSupabaseConfigured && isAdmin) {
+      setIsSyncing(true);
+      void Promise.all([
+        saveRemoteWorkspaceSettings({
+          kindColors,
+          lectureKeywords: normalizedKeywords,
+          lectureKeywordColors: nextKeywordColors,
+        }),
+        saveRemoteSchedules(classificationRepair.promotedSchedules),
+      ])
+        .then(([, savedSchedules]) => {
+          if (savedSchedules.length > 0) {
+            const savedById = new Map(
+              savedSchedules.map((schedule) => [schedule.id, schedule]),
+            );
+            setSchedules((current) =>
+              current.map(
+                (schedule) => savedById.get(schedule.id) || schedule,
+              ),
+            );
+            setSyncMessage(
+              `${savedSchedules.length}개 기존 엑셀 일정을 본강의로 다시 분류했습니다.`,
+            );
+          } else {
+            setSyncMessage("공용 화면 설정이 서버에 저장되었습니다.");
+          }
+        })
+        .catch((error: unknown) => {
+          showSyncError(error, "본강의 판별 항목을 저장하지 못했습니다.");
+        })
+        .finally(() => setIsSyncing(false));
+    }
     setImportCandidates((current) =>
       current.map((candidate) => {
         if (!candidate.schedule) return candidate;
@@ -1880,7 +2118,7 @@ export default function Home() {
         };
         return classifyImportCandidate(
           schedule,
-          schedules,
+          classificationRepair.schedules,
           {
             key: candidate.key,
             rowNumber: candidate.rowNumber,
@@ -1918,6 +2156,19 @@ export default function Home() {
     );
   }
 
+  function changeLectureKeywordColor(keyword: string, color: string) {
+    const nextKeywordColors = {
+      ...lectureKeywordColors,
+      [lectureKeywordColorKey(keyword)]: color,
+    };
+    setLectureKeywordColors(nextKeywordColors);
+    void persistWorkspaceSettings(
+      kindColors,
+      lectureKeywords,
+      nextKeywordColors,
+    );
+  }
+
   async function applyImport() {
     const importedSchedules = importCandidates.flatMap((candidate) =>
       candidate.schedule && candidate.action !== "error"
@@ -1935,6 +2186,10 @@ export default function Home() {
       ...instructorOrder,
       ...importedInstructors.filter((name) => !instructorOrder.includes(name)),
     ];
+    const nextInstructorColors = distributeInstructorColors(
+      nextInstructorOrder,
+      instructorColors,
+    );
     const changedSchedules = importCandidates.flatMap((candidate) => {
       if (!candidate.schedule) return [];
       if (candidate.action === "new") {
@@ -1953,7 +2208,7 @@ export default function Home() {
         await saveRemoteInstructors(
           nextInstructorOrder.map((name, index) => ({
             name,
-            color: instructorColor(name, instructorColors),
+            color: instructorColor(name, nextInstructorColors),
             sortOrder: index,
           })),
         );
@@ -1998,6 +2253,7 @@ export default function Home() {
       setIsSyncing(false);
     } else {
       setInstructorOrder(nextInstructorOrder);
+      setInstructorColors(nextInstructorColors);
       setSchedules((items) => {
         const next = [...items];
         changedSchedules.forEach((schedule) => {
@@ -2193,7 +2449,7 @@ export default function Home() {
           </button>
         </div>
 
-        <button className="primary-action" onClick={() => openNewSchedule()}>
+        <button className="primary-action" onClick={openScheduleForVisibleDate}>
           <Plus size={18} />
           일정 등록
         </button>
@@ -2290,6 +2546,7 @@ export default function Home() {
                         (!isSupabaseConfigured && instructor === activeInstructor)
                       }
                       canReorder={isAdmin && instructorFilter === "all"}
+                      canDelete={isAdmin}
                       onColorChange={(color) => {
                         const nextColors = {
                           ...instructorColors,
@@ -2301,6 +2558,7 @@ export default function Home() {
                           nextColors,
                         );
                       }}
+                      onDelete={() => void deleteInstructor(instructor)}
                     />
                   ))}
                 </div>
@@ -2366,8 +2624,15 @@ export default function Home() {
               const meta = KIND_META[kind];
               const color = kindColors[kind];
               const checked = kindFilters.includes(kind);
+              const canSetKindColor = kind !== "lecture" && kind !== "assistant";
+              const filterColor = canSetKindColor ? color : meta.color;
               return (
-                <div className="kind-filter-row" key={kind}>
+                <div
+                  className={`kind-filter-row ${
+                    canSetKindColor ? "has-color-control" : ""
+                  }`}
+                  key={kind}
+                >
                   <label className="filter-check">
                     <input
                       type="checkbox"
@@ -2377,41 +2642,47 @@ export default function Home() {
                     <span
                       className="check-box"
                       style={{
-                        background: checked ? color : "transparent",
-                        borderColor: checked ? color : "#cbd5e1",
+                        background: checked ? filterColor : "transparent",
+                        borderColor: checked ? filterColor : "#cbd5e1",
                       }}
                     >
                       {checked && <Check size={12} />}
                     </span>
-                    <span className="kind-dot" style={{ background: color }} />
+                    <span
+                      className="kind-dot"
+                      style={{ background: filterColor }}
+                    />
                     {meta.label}
                     <span className="filter-count">
                       {kindCounts[kind]}
                     </span>
                   </label>
-                  <input
-                    className="kind-color-input"
-                    type="color"
-                    value={color}
-                    disabled={!isAdmin}
-                    aria-label={`${meta.label} 색상 선택`}
-                    title={
-                      isAdmin
-                        ? `${meta.label} 색상 선택`
-                        : "전체 관리자만 변경할 수 있습니다"
-                    }
-                    onChange={(event) => {
-                      const nextColors = {
-                        ...kindColors,
-                        [kind]: event.target.value,
-                      };
-                      setKindColors(nextColors);
-                      void persistWorkspaceSettings(
-                        nextColors,
-                        lectureKeywords,
-                      );
-                    }}
-                  />
+                  {canSetKindColor && (
+                    <input
+                      className="kind-color-input"
+                      type="color"
+                      value={color}
+                      disabled={!isAdmin}
+                      aria-label={`${meta.label} 색상 선택`}
+                      title={
+                        isAdmin
+                          ? `${meta.label} 색상 선택`
+                          : "전체 관리자만 변경할 수 있습니다"
+                      }
+                      onChange={(event) => {
+                        const nextColors = {
+                          ...kindColors,
+                          [kind]: event.target.value,
+                        };
+                        setKindColors(nextColors);
+                        void persistWorkspaceSettings(
+                          nextColors,
+                          lectureKeywords,
+                          lectureKeywordColors,
+                        );
+                      }}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -2559,21 +2830,21 @@ export default function Home() {
                 onClick={() =>
                   setAssistantFilters(
                     assistantFilters.length ===
-                      ASSISTANT_ASSIGNMENT_STATUSES.length
+                      FILTERABLE_ASSISTANT_STATUSES.length
                       ? []
-                      : [...ASSISTANT_ASSIGNMENT_STATUSES],
+                      : [...FILTERABLE_ASSISTANT_STATUSES],
                   )
                 }
               >
                 {assistantFilters.length ===
-                ASSISTANT_ASSIGNMENT_STATUSES.length
+                FILTERABLE_ASSISTANT_STATUSES.length
                   ? "전체 해제"
                   : "전체 선택"}
               </button>
             </span>
           </div>
           <div className="status-filter-list">
-            {ASSISTANT_ASSIGNMENT_STATUSES.map((status) => {
+            {FILTERABLE_ASSISTANT_STATUSES.map((status) => {
               const meta = ASSISTANT_ASSIGNMENT_META[status];
               const checked = assistantFilters.includes(status);
               return (
@@ -2979,7 +3250,8 @@ export default function Home() {
               }}
               eventContent={(content: EventContentArg) => {
                 const schedule = content.event.extendedProps.schedule as Schedule;
-                const kindColor = content.event.extendedProps.kindColor as string;
+                const courseColor = content.event.extendedProps
+                  .courseColor as string;
                 const assistantStatus = content.event.extendedProps
                   .assistantStatus as AssistantAssignmentStatus | null;
                 const assistantNames = (content.event.extendedProps
@@ -2996,12 +3268,6 @@ export default function Home() {
                     : schedule.startTime ||
                       (schedule.kind === "off" ? "종일" : "시간 미정");
                 const courseLabel = schedule.topic || meta.label;
-                const normalizedCourse = courseLabel.toLocaleLowerCase("ko-KR");
-                const courseColor = normalizedCourse.includes("제미나이")
-                  ? "#4285f4"
-                  : normalizedCourse.includes("클로드")
-                    ? "#d97757"
-                    : kindColor;
                 const eventPlace =
                   schedule.kind === "office" || schedule.kind === "off"
                     ? ""
@@ -3237,6 +3503,7 @@ export default function Home() {
           schedule={editorSchedule}
           instructors={instructors}
           mainLectures={mainLectures}
+          allSchedules={schedules}
           bulkDates={bulkEditorDates || undefined}
           kindColors={kindColors}
           isAdmin={isAdmin}
@@ -3249,6 +3516,7 @@ export default function Home() {
           onClose={() => setIsEditorOpen(false)}
           onSave={saveSchedule}
           onBulkSave={saveBulkSchedules}
+          onAddAssistant={openAssistantForLecture}
           onDelete={deleteSchedule}
         />
       )}
@@ -3312,7 +3580,23 @@ export default function Home() {
                   {lectureKeywords.length > 0 ? (
                     lectureKeywords.map((keyword) => (
                       <span key={keyword}>
-                        {keyword}
+                        <input
+                          type="color"
+                          value={
+                            lectureKeywordColors[
+                              lectureKeywordColorKey(keyword)
+                            ]
+                          }
+                          aria-label={`${keyword} 판별 항목 색상 선택`}
+                          title={`${keyword} 판별 항목 색상 선택`}
+                          onChange={(event) =>
+                            changeLectureKeywordColor(
+                              keyword,
+                              event.target.value,
+                            )
+                          }
+                        />
+                        <b>{keyword}</b>
                         <button
                           type="button"
                           aria-label={`${keyword} 항목 삭제`}
@@ -3661,13 +3945,17 @@ function SortableInstructorColorRow({
   color,
   canChangeColor,
   canReorder,
+  canDelete,
   onColorChange,
+  onDelete,
 }: {
   instructor: string;
   color: string;
   canChangeColor: boolean;
   canReorder: boolean;
+  canDelete: boolean;
   onColorChange: (color: string) => void;
+  onDelete: () => void;
 }) {
   const {
     attributes,
@@ -3683,7 +3971,9 @@ function SortableInstructorColorRow({
       ref={setNodeRef}
       className={`instructor-color-row ${
         canChangeColor ? "" : "is-locked"
-      } ${isDragging ? "is-dragging" : ""}`}
+      } ${canDelete ? "can-delete" : ""} ${
+        isDragging ? "is-dragging" : ""
+      }`}
       style={{
         transform: CSS.Transform.toString(transform),
         transition,
@@ -3717,6 +4007,17 @@ function SortableInstructorColorRow({
         }
         onChange={(event) => onColorChange(event.target.value)}
       />
+      {canDelete && (
+        <button
+          type="button"
+          className="instructor-delete-button"
+          aria-label={`${instructor} 강사 삭제`}
+          title={`${instructor} 강사와 관련 일정 삭제`}
+          onClick={onDelete}
+        >
+          <Trash2 size={16} />
+        </button>
+      )}
     </div>
   );
 }
@@ -3725,6 +4026,7 @@ function ScheduleEditor({
   schedule,
   instructors,
   mainLectures,
+  allSchedules,
   bulkDates,
   kindColors,
   isAdmin,
@@ -3734,11 +4036,13 @@ function ScheduleEditor({
   onClose,
   onSave,
   onBulkSave,
+  onAddAssistant,
   onDelete,
 }: {
   schedule: Schedule;
   instructors: string[];
   mainLectures: Schedule[];
+  allSchedules: Schedule[];
   bulkDates?: string[];
   kindColors: Record<ScheduleKind, string>;
   isAdmin: boolean;
@@ -3752,6 +4056,7 @@ function ScheduleEditor({
     dates: string[],
     parentScheduleIds: Record<string, string>,
   ) => void;
+  onAddAssistant: (lecture: Schedule) => void;
   onDelete: (schedule: Schedule) => void;
 }) {
   const [form, setForm] = useState(schedule);
@@ -3783,6 +4088,16 @@ function ScheduleEditor({
   );
   const selectedMainLecture = availableMainLectures.find(
     (lecture) => lecture.id === form.parentScheduleId,
+  );
+  const currentParentAvailability = parentLectureAvailability(
+    form.date,
+    allSchedules,
+    schedule.id,
+  );
+  const hasSelectableMainLectures = availableMainLectures.some(
+    (lecture) =>
+      lecture.status !== "cancelled" ||
+      lecture.id === form.parentScheduleId,
   );
   const hasAllBulkParentLectures = Boolean(
     bulkDates?.every((date) => {
@@ -3819,6 +4134,15 @@ function ScheduleEditor({
   }
 
   function chooseKind(kind: ScheduleKind) {
+    if (
+      kind === "assistant" &&
+      !isNew &&
+      !isBulk &&
+      schedule.kind === "lecture"
+    ) {
+      onAddAssistant(schedule);
+      return;
+    }
     if (kind === "assistant" && bulkDates) {
       const automaticParents = Object.fromEntries(
         bulkDates.flatMap((date) => {
@@ -4003,6 +4327,17 @@ function ScheduleEditor({
                   보조 불필요
                 </button>
               </div>
+              {!isNew && schedule.kind === "lecture" && (
+                <button
+                  type="button"
+                  className="secondary-button assistant-add-button"
+                  disabled={!editable}
+                  onClick={() => onAddAssistant(schedule)}
+                >
+                  <Plus size={16} />
+                  보조강의 추가
+                </button>
+              )}
             </div>
           )}
 
@@ -4077,6 +4412,11 @@ function ScheduleEditor({
                       (lecture) =>
                         lecture.date === date && lecture.status !== "cancelled",
                     );
+                    const availability = parentLectureAvailability(
+                      date,
+                      allSchedules,
+                      schedule.id,
+                    );
                     return (
                       <label className="bulk-parent-lecture-row" key={date}>
                         <span>{date}</span>
@@ -4093,7 +4433,9 @@ function ScheduleEditor({
                           <option value="">
                             {candidates.length > 0
                               ? "본강의를 선택하세요"
-                              : "해당 날짜에 본강의가 없습니다"}
+                              : parentLectureAvailabilityOptionLabel(
+                                  availability,
+                                )}
                           </option>
                           {candidates.map((lecture) => (
                             <option key={lecture.id} value={lecture.id}>
@@ -4110,13 +4452,15 @@ function ScheduleEditor({
                   <span>본강의 선택</span>
                   <select
                     value={selectedMainLecture?.id || ""}
-                    disabled={!editable || availableMainLectures.length === 0}
+                    disabled={!editable || !hasSelectableMainLectures}
                     onChange={(event) => chooseParentLecture(event.target.value)}
                   >
                     <option value="">
-                      {availableMainLectures.length > 0
+                      {hasSelectableMainLectures
                         ? "본강의를 선택하세요"
-                        : "이 날짜에는 등록된 본강의가 없습니다"}
+                        : parentLectureAvailabilityOptionLabel(
+                            currentParentAvailability,
+                          )}
                     </option>
                     {availableMainLectures.map((lecture) => (
                       <option
@@ -4133,6 +4477,16 @@ function ScheduleEditor({
                   </select>
                 </label>
               )}
+              {!isBulk &&
+                !selectedMainLecture &&
+                currentParentAvailability !== "available" &&
+                currentParentAvailability !== "empty" && (
+                  <small className="parent-lecture-warning">
+                    {parentLectureAvailabilityMessage(
+                      currentParentAvailability,
+                    )}
+                  </small>
+                )}
               <small>
                 {isBulk
                   ? "후보가 하나뿐인 날짜는 자동 선택됩니다. 각 본강의의 시간, 지역, 장소, 강의명과 상태가 적용됩니다."
@@ -4399,12 +4753,7 @@ function ScheduleEditor({
           {editable && (
             <button
               className="primary-button"
-              disabled={
-                !form.date ||
-                !form.instructor ||
-                hasPartialTime ||
-                hasInvalidTime
-              }
+              disabled={!canSubmit}
               onClick={submit}
             >
               <Check size={17} />
