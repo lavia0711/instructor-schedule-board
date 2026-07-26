@@ -1417,8 +1417,10 @@ export default function Home() {
       setBulkSelectedDates([]);
       setBulkSelectedScheduleIds([]);
       setIsBulkSelectionMode(false);
+      setMobileSelectedDate(TODAY);
       return;
     }
+    setMobileSelectedDate(TODAY);
     setIsBulkSelectionMode(true);
   }
 
@@ -2923,6 +2925,7 @@ export default function Home() {
                     : []),
                   ...(isMobileLayout &&
                   calendarView === "dayGridMonth" &&
+                  !isBulkSelectionMode &&
                   mobileSelectedDate === date
                     ? ["mobile-selected-day"]
                     : []),
@@ -3115,7 +3118,9 @@ export default function Home() {
             />
           </div>
 
-          {isMobileLayout && calendarView === "dayGridMonth" && (
+          {isMobileLayout &&
+            calendarView === "dayGridMonth" &&
+            !isBulkSelectionMode && (
             <section className="mobile-day-agenda" aria-live="polite">
               <div className="mobile-agenda-heading">
                 <div>
