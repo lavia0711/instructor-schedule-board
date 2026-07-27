@@ -36,6 +36,7 @@ import {
   CircleAlert,
   Cloud,
   Clock3,
+  Download,
   FileSpreadsheet,
   Filter,
   GripVertical,
@@ -68,6 +69,7 @@ import {
 import type {
   AppRole,
   Schedule,
+  ScheduleImportFileRecord,
   ScheduleKind,
   ScheduleStatus,
   UserProfile,
@@ -90,7 +92,6 @@ import {
   removeScheduleWithLinkedAssistants,
 } from "@/lib/instructor-management";
 import {
-  classifyImportedScheduleKind,
   promoteImportedLectureClassifications,
 } from "@/lib/lecture-classification";
 import { importedScheduleState } from "@/lib/excel-schedule-status";
@@ -111,6 +112,21 @@ import {
   schedulesForDate,
   scheduleTimeLabel,
 } from "@/lib/schedule-presentation";
+import {
+  classifyExcelKind,
+  DEFAULT_LECTURE_KEYWORDS,
+  normalizeLectureKeywords,
+} from "@/lib/excel-import";
+import {
+  MOBILE_CLICK_SUPPRESSION_MS,
+  isScrollGesture,
+  shouldSuppressTap,
+} from "@/lib/mobile-tap-guard";
+import {
+  buildLectureTopicOptions,
+  isScheduleWithinDateRange,
+  lectureTopicKey,
+} from "@/lib/schedule-filters";
 import {
   assignedAssistantNames,
   assistantDraftFromLecture,
@@ -136,8 +152,12 @@ import {
   isSupabaseConfigured,
 } from "@/lib/supabase/client";
 import {
+  archiveScheduleImportFile,
   deleteRemoteInstructor,
+  deleteScheduleImportFile,
   deleteRemoteSchedule,
+  downloadScheduleImportFile,
+  loadScheduleImportFiles,
   loadCurrentProfile,
   loadRemoteProfiles,
   loadRemoteWorkspace,
@@ -179,7 +199,6 @@ const LECTURE_KEYWORD_COLORS_STORAGE_KEY =
   "lecture-schedule-import-keyword-colors-v1";
 const TODAY = isoFromLocalDate(new Date());
 const CORE_INSTRUCTORS: readonly string[] = [];
-const DEFAULT_LECTURE_KEYWORDS = ["제미나이", "클로드"];
 
 const KIND_META: Record<
   ScheduleKind,
@@ -522,21 +541,25 @@ function readCellText(value: unknown): string {
   return String(value).trim();
 }
 
-function normalizeLectureKeywords(value: unknown) {
-  if (!Array.isArray(value)) return [...DEFAULT_LECTURE_KEYWORDS];
-  return Array.from(
-    new Set(
-      value
-        .filter((keyword): keyword is string => typeof keyword === "string")
-        .map((keyword) => keyword.trim())
-        .filter(Boolean),
-    ),
-  );
-}
-
 function regionText(schedule: Schedule) {
   if (schedule.kind === "office" || schedule.kind === "off") return "";
   return schedule.region || "지역 미정";
+}
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+function formatImportedAt(value: string) {
+  return new Intl.DateTimeFormat("ko-KR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
 }
 
 function parseExcelDate(value: unknown, baseYear: number) {
@@ -601,6 +624,12 @@ function emptySchedule(date = TODAY, instructor = ""): Schedule {
 export default function Home() {
   const calendarRef = useRef<FullCalendar | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const calendarTouchRef = useRef<{
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressCalendarClickUntilRef = useRef(0);
   const [schedules, setScheduleState] = useState<Schedule[]>([]);
   const setSchedules = useCallback((next: SetStateAction<Schedule[]>) => {
     setScheduleState((current) =>
@@ -630,6 +659,11 @@ export default function Home() {
     useState(false);
   const [mobileSelectedDate, setMobileSelectedDate] = useState(TODAY);
   const [instructorFilter, setInstructorFilter] = useState("all");
+  const [dateFilterStart, setDateFilterStart] = useState("");
+  const [dateFilterEnd, setDateFilterEnd] = useState("");
+  const [excludedLectureTopics, setExcludedLectureTopics] = useState<string[]>(
+    [],
+  );
   const [kindFilters, setKindFilters] = useState<ScheduleKind[]>([
     "lecture",
     "assistant",
@@ -682,10 +716,16 @@ export default function Home() {
     AssistantImportOperation[]
   >([]);
   const [importFileName, setImportFileName] = useState("");
+  const [importSourceFile, setImportSourceFile] = useState<File | null>(null);
   const [importMessage, setImportMessage] = useState(
     "표준 일정표를 선택하면 반영 전에 결과를 확인할 수 있습니다.",
   );
   const [isParsing, setIsParsing] = useState(false);
+  const [scheduleImportFiles, setScheduleImportFiles] = useState<
+    ScheduleImportFileRecord[]
+  >([]);
+  const [importArchiveMessage, setImportArchiveMessage] = useState("");
+  const [isImportArchiveLoading, setIsImportArchiveLoading] = useState(false);
   const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [currentProfile, setCurrentProfile] = useState<UserProfile | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -1160,6 +1200,69 @@ export default function Home() {
     [access, mainLectures, schedules],
   );
   const canRegister = canRegisterSchedules(access);
+
+  const refreshScheduleImportFiles = useCallback(async () => {
+    if (!isSupabaseConfigured || !isAdmin) {
+      setScheduleImportFiles([]);
+      return;
+    }
+
+    setIsImportArchiveLoading(true);
+    try {
+      setScheduleImportFiles(await loadScheduleImportFiles());
+      setImportArchiveMessage("");
+    } catch (error) {
+      setImportArchiveMessage(
+        error instanceof Error
+          ? `원본 파일 목록을 불러오지 못했습니다: ${error.message}`
+          : "원본 파일 목록을 불러오지 못했습니다.",
+      );
+    } finally {
+      setIsImportArchiveLoading(false);
+    }
+  }, [isAdmin]);
+
+  const latestImportByInstructor = useMemo(() => {
+    const latest = new Map<string, ScheduleImportFileRecord>();
+    scheduleImportFiles.forEach((record) => {
+      record.instructors.forEach((instructor) => {
+        if (!latest.has(instructor)) latest.set(instructor, record);
+      });
+    });
+    return Array.from(latest, ([label, record]) => ({ label, record })).sort(
+      (a, b) => {
+        const first = instructors.indexOf(a.label);
+        const second = instructors.indexOf(b.label);
+        if (first >= 0 && second >= 0) return first - second;
+        if (first >= 0) return -1;
+        if (second >= 0) return 1;
+        return a.label.localeCompare(b.label, "ko-KR");
+      },
+    );
+  }, [instructors, scheduleImportFiles]);
+
+  const latestAssistantImports = useMemo(() => {
+    const latest = new Map<string, ScheduleImportFileRecord>();
+    const assistantInstructors = new Set(
+      schedules
+        .filter((schedule) => schedule.kind === "assistant")
+        .map((schedule) => schedule.instructor),
+    );
+    scheduleImportFiles.forEach((record) => {
+      record.instructors.forEach((instructor) => {
+        if (
+          (record.scheduleKinds.includes("assistant") ||
+            assistantInstructors.has(instructor)) &&
+          !latest.has(instructor)
+        ) {
+          latest.set(instructor, record);
+        }
+      });
+    });
+    return Array.from(latest, ([label, record]) => ({ label, record })).sort(
+      (a, b) => a.label.localeCompare(b.label, "ko-KR"),
+    );
+  }, [scheduleImportFiles, schedules]);
   const canEdit = (schedule: Schedule) =>
     canManageSchedule(access, schedule, schedules);
 
@@ -1241,14 +1344,36 @@ export default function Home() {
     }
   }
 
-  const { filteredSchedules, kindCounts, statusCounts, assistantCounts } =
-    useMemo(() => {
+  const lectureTopicOptions = useMemo(
+    () => buildLectureTopicOptions(schedules),
+    [schedules],
+  );
+  const hasInvalidDateRange = Boolean(
+    dateFilterStart && dateFilterEnd && dateFilterStart > dateFilterEnd,
+  );
+
+  const {
+    filteredSchedules,
+    kindCounts,
+    statusCounts,
+    assistantCounts,
+    lectureTopicCounts,
+  } = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase("ko-KR");
     const instructorAndSearchSchedules = accessibleSchedules.filter((schedule) => {
       if (
         appRole !== "assistant" &&
         instructorFilter !== "all" &&
         schedule.instructor !== instructorFilter
+      ) {
+        return false;
+      }
+      if (
+        !isScheduleWithinDateRange(
+          schedule,
+          dateFilterStart,
+          dateFilterEnd,
+        )
       ) {
         return false;
       }
@@ -1278,27 +1403,40 @@ export default function Home() {
       if (assignment === null || assignment === "not_required") return true;
       return assistantFilters.includes(assignment);
     };
+    const passesLectureTopicFilter = (schedule: Schedule) =>
+      schedule.kind !== "lecture" ||
+      !excludedLectureTopics.includes(lectureTopicKey(schedule.topic));
     const kindCountSource = instructorAndSearchSchedules.filter(
       (schedule) =>
         statusFilters.includes(schedule.status) &&
-        passesAssistantFilter(schedule),
+        passesAssistantFilter(schedule) &&
+        passesLectureTopicFilter(schedule),
     );
     const statusCountSource = instructorAndSearchSchedules.filter(
       (schedule) =>
         kindFilters.includes(schedule.kind) &&
-        passesAssistantFilter(schedule),
+        passesAssistantFilter(schedule) &&
+        passesLectureTopicFilter(schedule),
     );
     const assistantCountSource = instructorAndSearchSchedules.filter(
       (schedule) =>
         kindFilters.includes(schedule.kind) &&
-        statusFilters.includes(schedule.status),
+        statusFilters.includes(schedule.status) &&
+        passesLectureTopicFilter(schedule),
+    );
+    const lectureTopicCountSource = instructorAndSearchSchedules.filter(
+      (schedule) =>
+        schedule.kind === "lecture" &&
+        statusFilters.includes(schedule.status) &&
+        passesAssistantFilter(schedule),
     );
     return {
       filteredSchedules: instructorAndSearchSchedules.filter(
         (schedule) =>
           kindFilters.includes(schedule.kind) &&
           statusFilters.includes(schedule.status) &&
-          passesAssistantFilter(schedule),
+          passesAssistantFilter(schedule) &&
+          passesLectureTopicFilter(schedule),
       ),
       kindCounts: Object.fromEntries(
         (Object.keys(KIND_META) as ScheduleKind[]).map((kind) => [
@@ -1322,13 +1460,25 @@ export default function Home() {
           ).length,
         ]),
       ) as Record<AssistantAssignmentStatus, number>,
+      lectureTopicCounts: Object.fromEntries(
+        lectureTopicOptions.map((option) => [
+          option.key,
+          lectureTopicCountSource.filter(
+            (schedule) => lectureTopicKey(schedule.topic) === option.key,
+          ).length,
+        ]),
+      ) as Record<string, number>,
     };
   }, [
     appRole,
     assistantFilters,
+    dateFilterEnd,
+    dateFilterStart,
+    excludedLectureTopics,
     instructorFilter,
     kindFilters,
     accessibleSchedules,
+    lectureTopicOptions,
     searchQuery,
     statusFilters,
   ]);
@@ -1466,7 +1616,59 @@ export default function Home() {
 
   function showCurrentWeek() {
     calendarRef.current?.getApi().gotoDate(TODAY);
+    setMobileSelectedDate(TODAY);
     changeView("timeGridWeek");
+  }
+
+  function showToday() {
+    setMobileSelectedDate(TODAY);
+    calendarRef.current?.getApi().today();
+  }
+
+  function handleCalendarTouchStart(event: React.TouchEvent<HTMLDivElement>) {
+    if (!isMobileLayout || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    calendarTouchRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      moved: false,
+    };
+  }
+
+  function handleCalendarTouchMove(event: React.TouchEvent<HTMLDivElement>) {
+    const gesture = calendarTouchRef.current;
+    const touch = event.touches[0];
+    if (!isMobileLayout || !gesture || !touch || gesture.moved) return;
+    if (
+      isScrollGesture(
+        { x: gesture.startX, y: gesture.startY },
+        { x: touch.clientX, y: touch.clientY },
+      )
+    ) {
+      gesture.moved = true;
+      suppressCalendarClickUntilRef.current =
+        Date.now() + MOBILE_CLICK_SUPPRESSION_MS;
+    }
+  }
+
+  function handleCalendarTouchEnd() {
+    if (calendarTouchRef.current?.moved) {
+      suppressCalendarClickUntilRef.current =
+        Date.now() + MOBILE_CLICK_SUPPRESSION_MS;
+    }
+    calendarTouchRef.current = null;
+  }
+
+  function ignoreCalendarClick(event: MouseEvent) {
+    if (
+      !isMobileLayout ||
+      !shouldSuppressTap(suppressCalendarClickUntilRef.current)
+    ) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
   }
 
   function handleInstructorDragEnd(event: DragEndEvent) {
@@ -1657,8 +1859,10 @@ export default function Home() {
       setBulkSelectedDates([]);
       setBulkSelectedScheduleIds([]);
       setIsBulkSelectionMode(false);
+      setMobileSelectedDate(TODAY);
       return;
     }
+    setMobileSelectedDate(TODAY);
     setIsBulkSelectionMode(true);
   }
 
@@ -1720,11 +1924,13 @@ export default function Home() {
   }
 
   function handleEventClick(info: EventClickArg) {
+    if (ignoreCalendarClick(info.jsEvent)) return;
     const schedule = schedules.find((item) => item.id === info.event.id);
     if (schedule) handleScheduleClick(schedule);
   }
 
   function handleDateClick(info: DateClickArg) {
+    if (ignoreCalendarClick(info.jsEvent)) return;
     const date = info.dateStr.slice(0, 10);
     if (isBulkSelectionMode) {
       toggleBulkDate(date);
@@ -1964,6 +2170,7 @@ export default function Home() {
     setAssistantImportDirectives([]);
     setAssistantImportOperations([]);
     setImportFileName(file.name);
+    setImportSourceFile(file);
     setImportMessage("일정표 구조와 날짜 형식을 확인하고 있습니다.");
 
     try {
@@ -2088,12 +2295,16 @@ export default function Home() {
           const rawVenue = readCellText(row.getCell(venueColumn).value);
           const rawSession = readCellText(row.getCell(sessionColumn).value);
           const rawNote = readCellText(row.getCell(noteColumn).value);
+          const rowTextValues: string[] = [];
+          row.eachCell({ includeEmpty: false }, (cell) => {
+            rowTextValues.push(readCellText(cell.value));
+          });
           const { cancelled, pending, status } = importedScheduleState(
             rawNote,
             rawVenue,
           );
-          const importedKind = classifyImportedScheduleKind(
-            rawNote,
+          const importedKind = classifyExcelKind(
+            rowTextValues,
             lectureKeywords,
           );
           const sourceNote = [
@@ -2141,6 +2352,7 @@ export default function Home() {
       setImportCandidates([]);
       setAssistantImportDirectives([]);
       setAssistantImportOperations([]);
+      setImportSourceFile(null);
       setImportMessage(
         error instanceof Error
           ? `파일을 읽지 못했습니다: ${error.message}`
@@ -2201,8 +2413,14 @@ export default function Home() {
     setImportCandidates((current) =>
       current.map((candidate) => {
         if (!candidate.schedule) return candidate;
-        const kind = classifyImportedScheduleKind(
-          candidate.schedule.topic || "",
+        const kind = classifyExcelKind(
+          [
+            candidate.schedule.topic || "",
+            candidate.schedule.region || "",
+            candidate.schedule.venue || "",
+            candidate.schedule.session || "",
+            candidate.schedule.note || "",
+          ],
           normalizedKeywords,
         );
         const schedule = {
@@ -2367,6 +2585,11 @@ export default function Home() {
       await applyAssistantImport();
       return;
     }
+    const importedSchedules = importCandidates.flatMap((candidate) =>
+      candidate.schedule && candidate.action !== "error"
+        ? [candidate.schedule]
+        : [],
+    );
     const importedInstructors = Array.from(
       new Set(
         importCandidates.flatMap((candidate) =>
@@ -2394,6 +2617,7 @@ export default function Home() {
     });
 
     if (isSupabaseConfigured) {
+      let schedulesPersisted = false;
       setIsSyncing(true);
       try {
         await saveRemoteInstructors(
@@ -2404,19 +2628,39 @@ export default function Home() {
           })),
         );
         await saveRemoteSchedules(changedSchedules);
+        schedulesPersisted = true;
+        let archiveSummary = "";
+        if (importSourceFile) {
+          const archiveResult = await archiveScheduleImportFile(
+            importSourceFile,
+            importedSchedules,
+          );
+          archiveSummary =
+            archiveResult.replacedCount > 0
+              ? ` 이전 원본 ${archiveResult.replacedCount}개를 대체했습니다.`
+              : "";
+          if (archiveResult.cleanupWarning) {
+            archiveSummary = ` ${archiveResult.cleanupWarning}`;
+          }
+          await refreshScheduleImportFiles();
+        }
         if (currentProfile) {
           await hydrateRemoteWorkspace(currentProfile.id);
         }
         setSyncMessage(
           changedSchedules.length > 0
-            ? `${changedSchedules.length}개 엑셀 일정이 서버에 반영되었습니다.`
-            : "변경 사항이 없어 서버 데이터를 유지했습니다.",
+            ? `${changedSchedules.length}개 엑셀 일정이 서버에 반영되었습니다.${archiveSummary}`
+            : `변경 사항이 없어 서버 데이터를 유지했습니다.${archiveSummary}`,
         );
       } catch (error) {
         setImportMessage(
-          error instanceof Error
-            ? `서버 반영 실패: ${error.message}`
-            : "서버에 일정을 반영하지 못했습니다.",
+          schedulesPersisted
+            ? error instanceof Error
+              ? `일정은 반영됐지만 원본 파일 보관에 실패했습니다: ${error.message}`
+              : "일정은 반영됐지만 원본 파일을 보관하지 못했습니다."
+            : error instanceof Error
+              ? `서버 반영 실패: ${error.message}`
+              : "서버에 일정을 반영하지 못했습니다.",
         );
         setIsSyncing(false);
         return;
@@ -2445,8 +2689,62 @@ export default function Home() {
     );
     setImportCandidates([]);
     setImportFileName("");
+    setImportSourceFile(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     setIsImportOpen(false);
+  }
+
+  async function downloadImportedWorkbook(record: ScheduleImportFileRecord) {
+    setIsImportArchiveLoading(true);
+    try {
+      const blob = await downloadScheduleImportFile(record);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = record.originalName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setImportArchiveMessage(`${record.originalName} 다운로드를 시작했습니다.`);
+    } catch (error) {
+      setImportArchiveMessage(
+        error instanceof Error
+          ? `원본 파일을 내려받지 못했습니다: ${error.message}`
+          : "원본 파일을 내려받지 못했습니다.",
+      );
+    } finally {
+      setIsImportArchiveLoading(false);
+    }
+  }
+
+  function openImportModal() {
+    setIsImportOpen(true);
+    void refreshScheduleImportFiles();
+  }
+
+  async function removeImportedWorkbook(record: ScheduleImportFileRecord) {
+    const confirmed = window.confirm(
+      `"${record.originalName}" 원본 파일을 삭제할까요?\n이미 반영된 일정은 삭제되지 않습니다.`,
+    );
+    if (!confirmed) return;
+
+    setIsImportArchiveLoading(true);
+    try {
+      await deleteScheduleImportFile(record);
+      await refreshScheduleImportFiles();
+      setImportArchiveMessage(
+        `${record.originalName} 원본 파일을 삭제했습니다. 일정 데이터는 유지됩니다.`,
+      );
+    } catch (error) {
+      setImportArchiveMessage(
+        error instanceof Error
+          ? `원본 파일을 삭제하지 못했습니다: ${error.message}`
+          : "원본 파일을 삭제하지 못했습니다.",
+      );
+    } finally {
+      setIsImportArchiveLoading(false);
+    }
   }
 
   function toggleKind(kind: ScheduleKind) {
@@ -2454,6 +2752,14 @@ export default function Home() {
       current.includes(kind)
         ? current.filter((item) => item !== kind)
         : [...current, kind],
+    );
+  }
+
+  function toggleLectureTopic(topicKey: string) {
+    setExcludedLectureTopics((current) =>
+      current.includes(topicKey)
+        ? current.filter((item) => item !== topicKey)
+        : [...current, topicKey],
     );
   }
 
@@ -2597,6 +2903,52 @@ export default function Home() {
             </select>
           </label>
         </section>}
+
+        <section className="filter-section">
+          <div className="section-label with-actions">
+            <span className="section-label-title">
+              <CalendarDays size={15} />
+              기간
+            </span>
+            <span className="filter-bulk-actions">
+              <button
+                type="button"
+                disabled={!dateFilterStart && !dateFilterEnd}
+                onClick={() => {
+                  setDateFilterStart("");
+                  setDateFilterEnd("");
+                }}
+              >
+                초기화
+              </button>
+            </span>
+          </div>
+          <div className="date-filter-grid">
+            <label>
+              <span>시작일</span>
+              <input
+                type="date"
+                value={dateFilterStart}
+                max={dateFilterEnd || undefined}
+                onChange={(event) => setDateFilterStart(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>종료일</span>
+              <input
+                type="date"
+                value={dateFilterEnd}
+                min={dateFilterStart || undefined}
+                onChange={(event) => setDateFilterEnd(event.target.value)}
+              />
+            </label>
+          </div>
+          {hasInvalidDateRange && (
+            <small className="date-filter-error">
+              시작일은 종료일보다 늦을 수 없습니다.
+            </small>
+          )}
+        </section>
 
         <section className="filter-section instructor-color-section">
           <div className="section-label with-actions">
@@ -2832,6 +3184,77 @@ export default function Home() {
             })}
           </div>
         </section>}
+
+        <section className="filter-section">
+          <div className="section-label with-actions">
+            <span className="section-label-title">
+              <Filter size={15} />
+              본강의별
+            </span>
+            <span className="filter-bulk-actions">
+              <button
+                type="button"
+                disabled={lectureTopicOptions.length === 0}
+                onClick={() => {
+                  const allSelected = lectureTopicOptions.every(
+                    (option) => !excludedLectureTopics.includes(option.key),
+                  );
+                  setExcludedLectureTopics(
+                    allSelected
+                      ? lectureTopicOptions.map((option) => option.key)
+                      : [],
+                  );
+                }}
+              >
+                {lectureTopicOptions.every(
+                  (option) => !excludedLectureTopics.includes(option.key),
+                )
+                  ? "전체 해제"
+                  : "전체 선택"}
+              </button>
+            </span>
+          </div>
+          <div className="lecture-topic-filter-list">
+            {lectureTopicOptions.length > 0 ? (
+              lectureTopicOptions.map((option) => {
+                const checked = !excludedLectureTopics.includes(option.key);
+                return (
+                  <label className="filter-check" key={option.key}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleLectureTopic(option.key)}
+                    />
+                    <span
+                      className="check-box"
+                      style={{
+                        background: checked
+                          ? kindColors.lecture
+                          : "transparent",
+                        borderColor: checked
+                          ? kindColors.lecture
+                          : "#cbd5e1",
+                      }}
+                    >
+                      {checked && <Check size={12} />}
+                    </span>
+                    <span className="lecture-topic-name">{option.label}</span>
+                    <span className="filter-count">
+                      {lectureTopicCounts[option.key] || 0}
+                    </span>
+                  </label>
+                );
+              })
+            ) : (
+              <small className="status-filter-help">
+                등록된 본강의가 없습니다.
+              </small>
+            )}
+          </div>
+          <small className="status-filter-help">
+            본강의의 강의명별로 달력 표시 여부를 선택합니다.
+          </small>
+        </section>
 
         <section className="filter-section">
           <div className="section-label with-actions">
@@ -3120,7 +3543,7 @@ export default function Home() {
               </button>
               <button
                 className="today-button"
-                onClick={() => calendarRef.current?.getApi().today()}
+                onClick={showToday}
               >
                 오늘
               </button>
@@ -3166,7 +3589,7 @@ export default function Home() {
               )}
               <button
                 className="excel-button"
-                onClick={() => setIsImportOpen(true)}
+                onClick={openImportModal}
                 disabled={!isAdmin}
                 title={isAdmin ? "엑셀 일정 가져오기" : "전체 관리자만 사용할 수 있습니다"}
               >
@@ -3231,7 +3654,13 @@ export default function Home() {
             </div>
           )}
 
-          <div className="calendar-stage">
+          <div
+            className="calendar-stage"
+            onTouchStartCapture={handleCalendarTouchStart}
+            onTouchMoveCapture={handleCalendarTouchMove}
+            onTouchEndCapture={handleCalendarTouchEnd}
+            onTouchCancelCapture={handleCalendarTouchEnd}
+          >
             <FullCalendar
               ref={calendarRef}
               plugins={[
@@ -3251,7 +3680,10 @@ export default function Home() {
               showNonCurrentDates={false}
               nowIndicator
               navLinks={false}
-              selectable
+              selectable={isBulkSelectionMode}
+              longPressDelay={700}
+              eventLongPressDelay={700}
+              selectLongPressDelay={700}
               dayMaxEvents={isMobileLayout ? 4 : 3}
               moreLinkText={(count) => `+${count}개`}
               allDayText="시간 미정·종일"
@@ -3271,6 +3703,7 @@ export default function Home() {
                     : []),
                   ...(isMobileLayout &&
                   calendarView === "dayGridMonth" &&
+                  !isBulkSelectionMode &&
                   mobileSelectedDate === date
                     ? ["mobile-selected-day"]
                     : []),
@@ -3458,7 +3891,9 @@ export default function Home() {
             />
           </div>
 
-          {isMobileLayout && calendarView === "dayGridMonth" && (
+          {isMobileLayout &&
+            calendarView === "dayGridMonth" &&
+            !isBulkSelectionMode && (
             <section className="mobile-day-agenda" aria-live="polite">
               <div className="mobile-agenda-heading">
                 <div>
@@ -3706,7 +4141,7 @@ export default function Home() {
                 <strong>
                   {importMode === "assistant"
                     ? "본강의 조회 전용 · 보조강의만 동기화"
-                    : "항목 일치 → 본강의 · 나머지 → 기타"}
+                    : "유료 강의·항목 일치 → 본강의 · 나머지 → 기타"}
                 </strong>
                 <small>
                   {importMode === "assistant"
@@ -3719,7 +4154,10 @@ export default function Home() {
                 <div className="import-keyword-heading">
                   <div>
                     <span>본강의 판별 항목</span>
-                    <small>비고에 아래 항목이 포함된 행만 본강의로 분류합니다.</small>
+                    <small>
+                      행 전체에서 아래 항목을 찾습니다. 유료 강의 표기는 항상
+                      본강의입니다.
+                    </small>
                   </div>
                   <b>{lectureKeywords.length}개</b>
                 </div>
@@ -3784,6 +4222,108 @@ export default function Home() {
                 </div>
               )}
             </div>
+
+            <section className="import-archive-panel">
+              <div className="import-archive-heading">
+                <div>
+                  <strong>최근 원본 엑셀</strong>
+                  <small>
+                    수정·대체본은 이전 원본을 정리하고 최신 파일만 유지합니다.
+                  </small>
+                </div>
+                {isSupabaseConfigured && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={isImportArchiveLoading}
+                    onClick={() => void refreshScheduleImportFiles()}
+                  >
+                    {isImportArchiveLoading ? "확인 중" : "새로고침"}
+                  </button>
+                )}
+              </div>
+
+              {!isSupabaseConfigured ? (
+                <p className="import-archive-empty">
+                  원본 파일 보관은 서버 연결 환경에서 사용할 수 있습니다.
+                </p>
+              ) : (
+                <div className="import-archive-groups">
+                  {(
+                    [
+                      ["강사별 최근 원본", latestImportByInstructor],
+                      ["보조강사 일정별 최근 원본", latestAssistantImports],
+                      [
+                        "전체 보관 원본",
+                        scheduleImportFiles.map((record) => ({
+                          label: record.instructors.join(" · "),
+                          record,
+                        })),
+                      ],
+                    ] as const
+                  ).map(([title, items]) => (
+                    <article className="import-archive-group" key={title}>
+                      <h3>{title}</h3>
+                      <div className="import-archive-list">
+                        {items.length > 0 ? (
+                          items.map(({ label, record }) => (
+                            <div
+                              className="import-archive-row"
+                              key={`${title}-${label}-${record.id}`}
+                            >
+                              <span className="import-archive-scope">
+                                {label}
+                              </span>
+                              <span className="import-archive-file">
+                                <strong title={record.originalName}>
+                                  {record.originalName}
+                                </strong>
+                                <small>
+                                  {formatImportedAt(record.uploadedAt)} ·{" "}
+                                  {formatFileSize(record.fileSize)}
+                                </small>
+                              </span>
+                              <span className="import-archive-actions">
+                                <button
+                                  type="button"
+                                  aria-label={`${record.originalName} 다운로드`}
+                                  title="원본 다운로드"
+                                  disabled={isImportArchiveLoading}
+                                  onClick={() =>
+                                    void downloadImportedWorkbook(record)
+                                  }
+                                >
+                                  <Download size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="danger"
+                                  aria-label={`${record.originalName} 삭제`}
+                                  title="원본만 삭제 (일정 유지)"
+                                  disabled={isImportArchiveLoading}
+                                  onClick={() =>
+                                    void removeImportedWorkbook(record)
+                                  }
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </span>
+                            </div>
+                          ))
+                        ) : (
+                          <p className="import-archive-empty">
+                            아직 보관된 원본이 없습니다.
+                          </p>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+              {importArchiveMessage && (
+                <p className="import-archive-message">{importArchiveMessage}</p>
+              )}
+            </section>
 
             <label className={`upload-zone ${isParsing ? "is-loading" : ""}`}>
               <input
@@ -3975,6 +4515,7 @@ export default function Home() {
                 className="primary-button"
                 disabled={
                   isParsing ||
+                  isSyncing ||
                   (importMode === "assistant"
                     ? !assistantImportOperations.some(
                         (item) =>

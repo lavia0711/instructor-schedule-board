@@ -38,6 +38,8 @@ let adminUserId;
 let instructorUserId;
 let assistantUserId;
 const createdScheduleIds = [];
+let importFileId;
+let importObjectPath;
 
 function ensure(result, label) {
   if (result.error) {
@@ -127,6 +129,70 @@ try {
       password,
     }),
     "assistant sign in",
+  );
+
+  importObjectPath = `verification/${randomUUID()}.xlsx`;
+  ensure(
+    await adminClient.storage
+      .from("schedule-imports")
+      .upload(importObjectPath, new Blob(["verification"]), {
+        contentType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+    "admin import file upload",
+  );
+
+  const importFile = ensure(
+    await adminClient
+      .from("schedule_import_files")
+      .insert({
+        storage_path: importObjectPath,
+        original_name: "verification.xlsx",
+        replacement_key: `verification-${suffix}.xlsx`,
+        content_type:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        file_size: 12,
+        instructors: [instructorName],
+        schedule_kinds: ["lecture"],
+        scope_signature: `verification-${suffix}`,
+      })
+      .select("id")
+      .single(),
+    "admin import metadata insert",
+  );
+  importFileId = importFile.id;
+
+  const instructorImportRows = ensure(
+    await instructorClient.from("schedule_import_files").select("id"),
+    "instructor import metadata read",
+  );
+  assert.equal(
+    instructorImportRows.length,
+    0,
+    "instructors must not read archived import metadata",
+  );
+
+  const instructorImportUpload = await instructorClient.storage
+    .from("schedule-imports")
+    .upload(`verification/${randomUUID()}.xlsx`, new Blob(["forbidden"]), {
+      contentType:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+  assert.ok(
+    instructorImportUpload.error,
+    "instructors must not upload archived import files",
+  );
+
+  const downloadedImport = ensure(
+    await adminClient.storage
+      .from("schedule-imports")
+      .download(importObjectPath),
+    "admin import file download",
+  );
+  assert.equal(
+    await downloadedImport.text(),
+    "verification",
+    "admin should download the exact archived file",
   );
 
   const ownScheduleId = randomUUID();
@@ -363,8 +429,39 @@ try {
   );
   assert.equal(adminSettingsUpdate.length, 1, "admin should update settings");
 
+  ensure(
+    await adminClient.storage
+      .from("schedule-imports")
+      .remove([importObjectPath]),
+    "admin import file delete",
+  );
+  importObjectPath = undefined;
+  const deletedImportRows = ensure(
+    await adminClient
+      .from("schedule_import_files")
+      .delete()
+      .eq("id", importFileId)
+      .select("id"),
+    "admin import metadata delete",
+  );
+  assert.equal(
+    deletedImportRows.length,
+    1,
+    "admin should delete archived import metadata",
+  );
+  importFileId = undefined;
+
   console.log("Supabase schema, grants, and RLS verification passed.");
 } finally {
+  if (importFileId) {
+    await service
+      .from("schedule_import_files")
+      .delete()
+      .eq("id", importFileId);
+  }
+  if (importObjectPath) {
+    await service.storage.from("schedule-imports").remove([importObjectPath]);
+  }
   if (createdScheduleIds.length > 0) {
     await service.from("schedules").delete().in("id", createdScheduleIds);
   }
