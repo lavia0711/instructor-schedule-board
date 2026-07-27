@@ -51,6 +51,7 @@ Copy-Item .env.example .env.local
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://COMPANY_PROJECT_REF.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_COMPANY_KEY
+NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN=auth.your-company.example
 ```
 
 Secret Key, `service_role`, DB 비밀번호는 `.env.local`의 `NEXT_PUBLIC_*` 항목이나 Git 저장소에 넣지 않습니다.
@@ -86,12 +87,12 @@ Supabase Dashboard에서 다음을 설정합니다.
 - Site URL: 최종 회사 서비스 URL
 - Redirect URL: `http://localhost:3000`, `http://127.0.0.1:3000`, 최종 회사 서비스 URL
 
-첫 사용자는 Dashboard의 Authentication 메뉴에서 회사 관리자가 직접 생성합니다. 로그인 아이디는 `아이디@auth.newaileaders.co.kr` 내부 주소로 변환하며, 이 주소는 실제 이메일 발송에 사용하지 않습니다. 생성 후 SQL Editor에서 전체 관리자로 지정합니다.
+첫 사용자는 Dashboard의 Authentication 메뉴에서 회사 관리자가 직접 생성합니다. 로그인 아이디는 `NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN` 기준의 `아이디@auth.your-company.example` 내부 주소로 변환하며, 이 주소는 실제 이메일 발송에 사용하지 않습니다. 생성 후 SQL Editor에서 전체 관리자로 지정합니다.
 
 ```sql
 update public.profiles
 set role = 'admin', instructor_name = null
-where email = 'aileaders@auth.newaileaders.co.kr';
+where email = 'aileaders@auth.your-company.example';
 ```
 
 ### RLS 검증
@@ -157,9 +158,10 @@ Cloudflare의 **Settings → Build → Build Variables and Secrets**에 다음 �
 ```text
 NEXT_PUBLIC_SUPABASE_URL
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN
 ```
 
-두 값은 클라이언트 번들 생성에 필요합니다. 같은 값은 Worker의 **Settings → Variables & Secrets**에도 일반 텍스트 변수로 등록합니다. Publishable Key는 공개 클라이언트 키이며 Secret Key를 대신 사용할 수 없습니다.
+세 값은 클라이언트 번들 생성에 필요합니다. 같은 값은 Worker의 **Settings → Variables & Secrets**에도 일반 텍스트 변수로 등록합니다. Publishable Key는 공개 클라이언트 키이며 Secret Key를 대신 사용할 수 없습니다.
 
 `wrangler.jsonc`의 `keep_vars` 설정은 Dashboard에서 관리하는 회사별 런타임 변수가 후속 배포에서 제거되지 않게 합니다.
 

@@ -11,6 +11,33 @@ export type ParentLectureAvailability =
   | "non_lecture_only"
   | "empty";
 
+function normalizedInstructorName(value: string) {
+  return value.trim().toLocaleLowerCase();
+}
+
+export function hasDuplicateActiveAssistantAssignment(
+  schedule: Schedule,
+  allSchedules: Schedule[],
+): boolean {
+  if (
+    schedule.kind !== "assistant" ||
+    schedule.status === "cancelled" ||
+    !schedule.parentScheduleId
+  ) {
+    return false;
+  }
+
+  const instructorName = normalizedInstructorName(schedule.instructor);
+  return allSchedules.some(
+    (item) =>
+      item.id !== schedule.id &&
+      item.kind === "assistant" &&
+      item.status !== "cancelled" &&
+      item.parentScheduleId === schedule.parentScheduleId &&
+      normalizedInstructorName(item.instructor) === instructorName,
+  );
+}
+
 export function assignedAssistantNames(
   schedule: Schedule,
   allSchedules: Schedule[],
@@ -94,11 +121,11 @@ export function assistantAssignmentStatus(
   if (schedule.kind !== "lecture" || schedule.status === "cancelled") {
     return null;
   }
-  if (!schedule.assistantRequired) return "not_required";
 
-  return assignedAssistantNames(schedule, allSchedules).length > 0
-    ? "assigned"
-    : "unassigned";
+  if (assignedAssistantNames(schedule, allSchedules).length > 0) {
+    return "assigned";
+  }
+  return schedule.assistantRequired ? "unassigned" : "not_required";
 }
 
 export function preserveImportedAssistantRequirement(

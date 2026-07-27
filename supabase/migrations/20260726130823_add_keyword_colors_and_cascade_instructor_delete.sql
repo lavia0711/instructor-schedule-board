@@ -1,3 +1,4 @@
+-- Keep workspace colors and instructor deletion behavior in sync with the UI.
 alter table public.workspace_settings
   add column lecture_keyword_colors jsonb not null default jsonb_build_object(
     '제미나이', '#4285f4',

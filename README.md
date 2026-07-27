@@ -39,6 +39,7 @@ npm run dev
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your_key
+NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN=auth.your-company.example
 ```
 
 연결값이 없으면 기존처럼 로컬 프로토타입 모드로 실행됩니다. Secret Key, `service_role` 키, DB 비밀번호는 브라우저 환경변수나 Git 저장소에 넣지 않습니다.
@@ -65,7 +66,7 @@ npx wrangler whoami
 npm run deploy
 ```
 
-배포된 앱과 로그, 사용자 지정 도메인은 Cloudflare 대시보드의 **Workers & Pages**에서 직접 관리합니다. `NEXT_PUBLIC_SUPABASE_URL`과 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`는 배포 전에 `.env.local`에 설정해야 합니다. 브라우저에 공개되는 Publishable Key만 사용하며 Secret Key나 `service_role` 키는 넣지 않습니다.
+배포된 앱과 로그, 사용자 지정 도메인은 Cloudflare 대시보드의 **Workers & Pages**에서 직접 관리합니다. `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN`은 배포 전에 `.env.local`에 설정해야 합니다. 브라우저에 공개되는 Publishable Key만 사용하며 Secret Key나 `service_role` 키는 넣지 않습니다.
 
 Cloudflare 계정 ID는 공개 저장소에 고정하지 않습니다. 계정이 여러 개인 경우 배포하는 PC나 CI에 `CLOUDFLARE_ACCOUNT_ID` 환경변수를 설정하세요. 회사가 저장소를 포크하면 회사 Cloudflare 계정으로 다시 로그인하고 회사 Supabase 값으로 `.env.local`을 바꾼 뒤 같은 명령으로 독립 배포할 수 있습니다.
 

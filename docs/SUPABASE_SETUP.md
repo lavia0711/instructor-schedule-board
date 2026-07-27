@@ -15,6 +15,7 @@ Supabase에서 새 프로젝트를 만든 뒤 Dashboard의 **Project Settings �
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_your_key
+NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN=auth.your-company.example
 ```
 
 `.env.local`은 `.gitignore`에 포함되어 있습니다.
@@ -51,11 +52,11 @@ https://your-company-app.example.com
 
 ## 4. 로그인 아이디 규칙
 
-앱 사용자는 이메일 주소 대신 회사가 발급한 아이디를 입력합니다. 앱은 로그인할 때 아이디를 소문자로 정규화하고 다음 내부 Auth 주소로 변환합니다.
+앱 사용자는 이메일 주소 대신 회사가 발급한 아이디를 입력합니다. 앱은 로그인할 때 아이디를 소문자로 정규화하고 `NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN`에 설정한 내부 Auth 도메인으로 변환합니다.
 
 ```text
-aileaders -> aileaders@auth.newaileaders.co.kr
-instructor_01 -> instructor_01@auth.newaileaders.co.kr
+aileaders -> aileaders@auth.your-company.example
+instructor_01 -> instructor_01@auth.your-company.example
 ```
 
 아이디는 영문 소문자 또는 숫자로 시작하는 3~32자의 영문, 숫자, 점, 밑줄, 하이픈만 사용합니다. 내부 주소는 Supabase Auth 식별자일 뿐 실제 이메일 발송에 사용하지 않으며 로그인 화면에도 노출하지 않습니다.
@@ -67,7 +68,7 @@ Dashboard의 **Authentication → Users**에서 내부 Auth 주소로 첫 사용
 ```sql
 update public.profiles
 set role = 'admin', instructor_name = null
-where email = 'aileaders@auth.newaileaders.co.kr';
+where email = 'aileaders@auth.your-company.example';
 ```
 
 앱에 로그인한 전체 관리자는 엑셀 가져오기, 전체 일정 수정, 강사 색상·순서와 공용 설정 변경을 할 수 있습니다.
@@ -94,7 +95,7 @@ Supabase 연결 이후 서버 데이터가 원본이 됩니다. 기존 브라우
 2. 개인 저장소의 `main` 이력을 회사 저장소로 푸시합니다.
 3. 회사 계정으로 별도의 Supabase 프로젝트를 만듭니다.
 4. 회사 프로젝트에 `supabase db push`를 실행합니다.
-5. 회사 환경의 `.env.local`과 배포 환경변수에 회사 URL과 Publishable key를 넣습니다.
+5. 회사 환경의 `.env.local`과 배포 환경변수에 회사 URL, Publishable key, 로그인 계정 도메인을 넣습니다.
 6. 회사 관리자와 강사 계정을 생성하고 역할을 연결합니다.
 
 회사의 독립 프로젝트는 코드와 DB 구조만 공유합니다. 사용자, 일정, Auth 세션, 키와 비밀번호는 원본 프로젝트와 공유되지 않습니다.

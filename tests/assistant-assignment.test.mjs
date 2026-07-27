@@ -6,6 +6,7 @@ import {
   assistantDraftFromLecture,
   assistantAssignmentStatus,
   groupLinkedAssistantSchedules,
+  hasDuplicateActiveAssistantAssignment,
   normalizeAssistantRequirement,
   parentLectureAvailability,
   preserveImportedAssistantRequirement,
@@ -96,6 +97,62 @@ test("not-required and cancelled lectures are handled separately", () => {
   assert.equal(
     assistantAssignmentStatus(schedule({ status: "cancelled" }), []),
     null,
+  );
+});
+
+test("linked assistants remain visible when a lecture is marked not required", () => {
+  const main = schedule({ assistantRequired: false });
+  const linked = schedule({
+    id: "assistant-linked-to-not-required",
+    instructor: "Assistant Kim",
+    kind: "assistant",
+    parentScheduleId: main.id,
+    assistantRequired: false,
+  });
+
+  assert.equal(assistantAssignmentStatus(main, [main, linked]), "assigned");
+  assert.deepEqual(assignedAssistantNames(main, [main, linked]), [
+    "Assistant Kim",
+  ]);
+});
+
+test("active assistant duplicates use parent and normalized instructor", () => {
+  const candidate = schedule({
+    id: "assistant-new",
+    instructor: " Assistant Kim ",
+    kind: "assistant",
+    parentScheduleId: "lecture-1",
+    assistantRequired: false,
+  });
+  const existing = schedule({
+    id: "assistant-existing",
+    instructor: "assistant kim",
+    kind: "assistant",
+    parentScheduleId: "lecture-1",
+    assistantRequired: false,
+  });
+
+  assert.equal(
+    hasDuplicateActiveAssistantAssignment(candidate, [existing]),
+    true,
+  );
+  assert.equal(
+    hasDuplicateActiveAssistantAssignment(candidate, [
+      { ...existing, status: "cancelled" },
+    ]),
+    false,
+  );
+  assert.equal(
+    hasDuplicateActiveAssistantAssignment(candidate, [
+      { ...existing, parentScheduleId: "lecture-2" },
+    ]),
+    false,
+  );
+  assert.equal(
+    hasDuplicateActiveAssistantAssignment(candidate, [
+      { ...existing, id: candidate.id },
+    ]),
+    false,
   );
 });
 

@@ -132,6 +132,7 @@ import {
   assistantDraftFromLecture,
   assistantAssignmentStatus,
   groupLinkedAssistantSchedules,
+  hasDuplicateActiveAssistantAssignment,
   normalizeAssistantRequirement,
   parentLectureAvailability,
   preserveImportedAssistantRequirement,
@@ -1958,6 +1959,12 @@ export default function Home() {
       modifiedAt: new Date().toISOString(),
     };
     const isNewSchedule = !schedule.id;
+    if (hasDuplicateActiveAssistantAssignment(nextSchedule, schedules)) {
+      setSyncMessage(
+        `${nextSchedule.instructor} 강사는 이미 선택한 본강의에 배정되어 있습니다.`,
+      );
+      return;
+    }
     const permitted = isNewSchedule
       ? canCreateSchedule(access, nextSchedule, schedules)
       : canManageSchedule(access, schedule, schedules);
@@ -2015,12 +2022,12 @@ export default function Home() {
     parentScheduleIds: Record<string, string>,
   ) {
     if (!canRegister) return;
-    const created = dates.flatMap((date) => {
+    const created = dates.reduce<Schedule[]>((items, date) => {
       const parentScheduleId = parentScheduleIds[date];
       const parentLecture = schedules.find(
         (item) => item.id === parentScheduleId && item.kind === "lecture",
       );
-      if (template.kind === "assistant" && !parentLecture) return [];
+      if (template.kind === "assistant" && !parentLecture) return items;
 
       const nextSchedule: Schedule = parentLecture
         ? {
@@ -2049,8 +2056,21 @@ export default function Home() {
               template.kind === "lecture" && template.assistantRequired,
             modifiedAt: new Date().toISOString(),
           };
-      return [nextSchedule];
-    });
+      if (
+        hasDuplicateActiveAssistantAssignment(nextSchedule, [
+          ...schedules,
+          ...items,
+        ])
+      ) {
+        return items;
+      }
+      return [...items, nextSchedule];
+    }, []);
+
+    if (created.length === 0) {
+      setSyncMessage("이미 배정된 보조강사 일정이거나 등록할 일정이 없습니다.");
+      return;
+    }
 
     if (isSupabaseConfigured) {
       setIsSyncing(true);

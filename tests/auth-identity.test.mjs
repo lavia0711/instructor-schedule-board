@@ -10,14 +10,14 @@ test("login ids are normalized before authentication", () => {
   assert.equal(normalizeLoginId("  AILeaders  "), "aileaders");
   assert.equal(
     loginIdToEmail("  AILeaders  "),
-    "aileaders@auth.newaileaders.co.kr",
+    "aileaders@auth.instructor-schedule-board.local",
   );
 });
 
 test("future instructor ids use the same internal account domain", () => {
   assert.equal(
     loginIdToEmail("instructor_01"),
-    "instructor_01@auth.newaileaders.co.kr",
+    "instructor_01@auth.instructor-schedule-board.local",
   );
 });
 

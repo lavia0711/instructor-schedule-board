@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 const requiredVariables = [
   "NEXT_PUBLIC_SUPABASE_URL",
   "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+  "NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN",
 ];
 
 const errors = [];

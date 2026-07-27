@@ -1,4 +1,6 @@
-const LOGIN_ACCOUNT_DOMAIN = "auth.newaileaders.co.kr";
+const LOGIN_ACCOUNT_DOMAIN =
+  process.env.NEXT_PUBLIC_LOGIN_ACCOUNT_DOMAIN?.trim().toLowerCase() ||
+  "auth.instructor-schedule-board.local";
 const LOGIN_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 
 export function normalizeLoginId(value: string) {
