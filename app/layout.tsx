@@ -8,7 +8,9 @@ function getMetadataBase() {
     process.env.VERCEL_URL ??
     process.env.CF_PAGES_URL;
 
-  if (!siteUrl) return new URL("http://localhost:3000");
+  if (!siteUrl) {
+    return new URL("https://instructor-schedule-board.lavia0711.workers.dev");
+  }
   return new URL(/^https?:\/\//.test(siteUrl) ? siteUrl : `https://${siteUrl}`);
 }
 
