@@ -1,7 +1,19 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
+function getMetadataBase() {
+  const siteUrl =
+    process.env.NEXT_PUBLIC_SITE_URL ??
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ??
+    process.env.VERCEL_URL ??
+    process.env.CF_PAGES_URL;
+
+  if (!siteUrl) return new URL("http://localhost:3000");
+  return new URL(/^https?:\/\//.test(siteUrl) ? siteUrl : `https://${siteUrl}`);
+}
+
 export const metadata: Metadata = {
+  metadataBase: getMetadataBase(),
   title: "강사 일정 보드",
   description: "강의, 보조강의, 출근과 휴무를 한 화면에서 관리하는 사내 일정 보드",
 };
