@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
+const siteName = "강사 일정 보드";
+const siteDescription =
+  "강의부터 보조강사 배정까지 한눈에 관리하는 사내 일정 운영 보드";
+
 function getMetadataBase() {
   const siteUrl =
     process.env.NEXT_PUBLIC_SITE_URL ??
@@ -16,8 +20,29 @@ function getMetadataBase() {
 
 export const metadata: Metadata = {
   metadataBase: getMetadataBase(),
-  title: "강사 일정 보드",
-  description: "강의, 보조강의, 출근과 휴무를 한 화면에서 관리하는 사내 일정 보드",
+  title: siteName,
+  description: siteDescription,
+  openGraph: {
+    type: "website",
+    locale: "ko_KR",
+    title: siteName,
+    description: siteDescription,
+    siteName,
+    images: [
+      {
+        url: "/og.png",
+        width: 1200,
+        height: 630,
+        alt: "강의부터 보조강사 배정까지 한눈에 관리하는 강사 일정 보드",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: siteName,
+    description: siteDescription,
+    images: ["/og.png"],
+  },
 };
 
 export default function RootLayout({
