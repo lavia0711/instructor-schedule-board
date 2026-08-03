@@ -16,6 +16,9 @@ export function schedulesForDate(
   return schedules
     .filter((schedule) => schedule.date === date)
     .sort((a, b) => {
+      const offOrder = Number(a.kind === "off") - Number(b.kind === "off");
+      if (offOrder !== 0) return offOrder;
+
       const timeOrder = (a.startTime || "99:99").localeCompare(
         b.startTime || "99:99",
       );

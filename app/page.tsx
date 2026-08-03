@@ -36,6 +36,7 @@ import {
   CircleAlert,
   Cloud,
   Clock3,
+  Copy,
   Download,
   FileSpreadsheet,
   Filter,
@@ -83,6 +84,10 @@ import {
 } from "@/lib/schedule-access";
 import { formatAuthError } from "@/lib/auth-error";
 import { loginIdToEmail } from "@/lib/auth-identity";
+import {
+  loadRememberedLoginId,
+  persistRememberedLoginId,
+} from "@/lib/auth-preferences";
 import { cascadeCancelledLectureAssistants } from "@/lib/schedule-cancellation";
 import {
   instructorDeletionImpact,
@@ -112,6 +117,7 @@ import {
   schedulesForDate,
   scheduleTimeLabel,
 } from "@/lib/schedule-presentation";
+import { duplicateScheduleDraft } from "@/lib/schedule-duplication";
 import {
   classifyExcelKind,
   DEFAULT_LECTURE_KEYWORDS,
@@ -733,6 +739,7 @@ export default function Home() {
   const [syncMessage, setSyncMessage] = useState("");
   const [loginId, setLoginId] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [rememberLoginId, setRememberLoginId] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [isLoginLoading, setIsLoginLoading] = useState(false);
   const hasOpenScheduleDetail = Boolean(
@@ -743,6 +750,20 @@ export default function Home() {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
+
+  useEffect(() => {
+    const rememberedLoginId = loadRememberedLoginId(window.localStorage);
+    if (!rememberedLoginId) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setLoginId(rememberedLoginId);
+      setRememberLoginId(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const setMobileFiltersOpenWithMotion = useCallback((open: boolean) => {
     setIsMobileFilterMotionEnabled(true);
@@ -1543,6 +1564,7 @@ export default function Home() {
           backgroundColor: instructorColor(schedule.instructor, instructorColors),
           borderColor: "transparent",
           textColor: "#ffffff",
+          offRank: schedule.kind === "off" ? 1 : 0,
           instructorRank: visibleInstructors.indexOf(schedule.instructor),
           editable: canManageSchedule(access, schedule, schedules),
           classNames: [
@@ -1825,6 +1847,16 @@ export default function Home() {
     setDayAgenda(null);
     setDetailScheduleId(null);
     setEditorSchedule(schedule);
+    setBulkEditorDates(null);
+    setIsEditorOpen(true);
+  }
+
+  function openDuplicateScheduleEditor(schedule: Schedule) {
+    const draft = duplicateScheduleDraft(schedule);
+    if (!canCreateSchedule(access, draft, schedules)) return;
+    setDayAgenda(null);
+    setDetailScheduleId(null);
+    setEditorSchedule(draft);
     setBulkEditorDates(null);
     setIsEditorOpen(true);
   }
@@ -2180,6 +2212,7 @@ export default function Home() {
         removeScheduleWithLinkedAssistants(items, schedule.id),
       );
     }
+    setDetailScheduleId(null);
     setIsEditorOpen(false);
   }
 
@@ -2812,6 +2845,12 @@ export default function Home() {
       });
       if (error) {
         setLoginError(formatAuthError(error));
+      } else {
+        persistRememberedLoginId(
+          window.localStorage,
+          loginId,
+          rememberLoginId,
+        );
       }
     } catch (error) {
       setLoginError(formatAuthError(error));
@@ -2835,10 +2874,12 @@ export default function Home() {
         ready={authReady}
         loginId={loginId}
         password={loginPassword}
+        rememberLoginId={rememberLoginId}
         error={loginError}
         loading={isLoginLoading}
         onLoginIdChange={setLoginId}
         onPasswordChange={setLoginPassword}
+        onRememberLoginIdChange={setRememberLoginId}
         onSubmit={handleLogin}
       />
     );
@@ -3713,7 +3754,7 @@ export default function Home() {
               slotLabelFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
               eventTimeFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
               events={calendarEvents}
-              eventOrder="start,instructorRank"
+              eventOrder="offRank,start,instructorRank"
               eventOrderStrict
               dayCellClassNames={(info) => {
                 const date = isoFromLocalDate(info.date);
@@ -4054,12 +4095,19 @@ export default function Home() {
           instructorColors={instructorColors}
           kindColors={kindColors}
           canEdit={canEdit(detailSchedule)}
+          canDuplicate={canCreateSchedule(
+            access,
+            duplicateScheduleDraft(detailSchedule),
+            schedules,
+          )}
           canGoBack={Boolean(dayAgenda)}
           onBack={() => setDetailScheduleId(null)}
           onClose={() => {
             setDetailScheduleId(null);
             setDayAgenda(null);
           }}
+          onDuplicate={() => openDuplicateScheduleEditor(detailSchedule)}
+          onDelete={() => void deleteSchedule(detailSchedule)}
           onEdit={() => openExistingScheduleEditor(detailSchedule)}
         />
       )}
@@ -4085,7 +4133,6 @@ export default function Home() {
           onSave={saveSchedule}
           onBulkSave={saveBulkSchedules}
           onAddAssistant={openAssistantForLecture}
-          onDelete={deleteSchedule}
         />
       )}
 
@@ -4562,19 +4609,23 @@ function AuthScreen({
   ready,
   loginId,
   password,
+  rememberLoginId,
   error,
   loading,
   onLoginIdChange,
   onPasswordChange,
+  onRememberLoginIdChange,
   onSubmit,
 }: {
   ready: boolean;
   loginId: string;
   password: string;
+  rememberLoginId: boolean;
   error: string;
   loading: boolean;
   onLoginIdChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
+  onRememberLoginIdChange: (value: boolean) => void;
   onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
 }) {
   return (
@@ -4619,6 +4670,17 @@ function AuthScreen({
                 minLength={6}
                 onChange={(event) => onPasswordChange(event.target.value)}
               />
+            </label>
+            <label className="auth-remember">
+              <input
+                type="checkbox"
+                checked={rememberLoginId}
+                disabled={loading}
+                onChange={(event) =>
+                  onRememberLoginIdChange(event.target.checked)
+                }
+              />
+              <span>아이디 기억하기</span>
             </label>
             {error && <div className="auth-error">{error}</div>}
             <button type="submit" disabled={loading}>
@@ -5052,9 +5114,12 @@ function ScheduleDetailDrawer({
   instructorColors,
   kindColors,
   canEdit,
+  canDuplicate,
   canGoBack,
   onBack,
   onClose,
+  onDuplicate,
+  onDelete,
   onEdit,
 }: {
   schedule: Schedule;
@@ -5062,9 +5127,12 @@ function ScheduleDetailDrawer({
   instructorColors: Record<string, string>;
   kindColors: Record<ScheduleKind, string>;
   canEdit: boolean;
+  canDuplicate: boolean;
   canGoBack: boolean;
   onBack: () => void;
   onClose: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
   onEdit: () => void;
 }) {
   const assistantStatus = assistantAssignmentStatus(schedule, allSchedules);
@@ -5245,11 +5313,23 @@ function ScheduleDetailDrawer({
             닫기
           </button>
           <div className="drawer-footer-spacer" />
-          {canEdit && (
-            <button className="primary-button" onClick={onEdit}>
-              <Pencil size={17} />
-              수정
+          {canDuplicate && (
+            <button className="secondary-button" onClick={onDuplicate}>
+              <Copy size={17} />
+              복제
             </button>
+          )}
+          {canEdit && (
+            <>
+              <button className="danger-button" onClick={onDelete}>
+                <Trash2 size={17} />
+                삭제
+              </button>
+              <button className="primary-button" onClick={onEdit}>
+                <Pencil size={17} />
+                수정
+              </button>
+            </>
           )}
         </div>
       </section>
@@ -5273,7 +5353,6 @@ function ScheduleEditor({
   onSave,
   onBulkSave,
   onAddAssistant,
-  onDelete,
 }: {
   schedule: Schedule;
   instructors: string[];
@@ -5294,7 +5373,6 @@ function ScheduleEditor({
     parentScheduleIds: Record<string, string>,
   ) => void;
   onAddAssistant: (lecture: Schedule) => void;
-  onDelete: (schedule: Schedule) => void;
 }) {
   const [form, setForm] = useState(schedule);
   const [bulkParentScheduleIds, setBulkParentScheduleIds] = useState<
@@ -5995,11 +6073,6 @@ function ScheduleEditor({
         </div>
 
         <div className="drawer-footer">
-          {!isNew && editable && (
-            <button className="danger-button" onClick={() => onDelete(form)}>
-              삭제
-            </button>
-          )}
           <div className="drawer-footer-spacer" />
           <button className="secondary-button" onClick={onClose}>
             닫기
