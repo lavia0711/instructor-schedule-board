@@ -949,6 +949,30 @@ button {
   box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.1);
 }
 
+.auth-form .auth-remember {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.auth-form .auth-remember input {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.auth-form .auth-remember input:focus {
+  box-shadow: 0 0 0 3px rgba(79, 110, 247, 0.12);
+}
+
+.auth-form .auth-remember input:disabled {
+  cursor: wait;
+}
+
 .auth-form > button {
   display: flex;
   align-items: center;
@@ -4108,6 +4132,21 @@ button {
 
   .access-profile-identity {
     grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 400px) {
+  .schedule-detail-drawer .drawer-footer {
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .schedule-detail-drawer .drawer-footer-spacer {
+    display: none;
+  }
+
+  .schedule-detail-drawer .drawer-footer button {
+    flex: 1 1 calc(50% - 4px);
   }
 }
 

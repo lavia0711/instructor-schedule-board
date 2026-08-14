@@ -21,10 +21,11 @@ function schedule(overrides) {
   };
 }
 
-test("schedulesForDate filters the selected date and orders timed schedules first", () => {
+test("schedulesForDate orders days off last regardless of their time", () => {
   const schedules = [
     schedule({ id: "all-day", instructor: "김강사" }),
     schedule({ id: "late", startTime: "15:00", endTime: "16:00" }),
+    schedule({ id: "early-off", kind: "off", startTime: "08:00" }),
     schedule({ id: "other-day", date: "2026-07-08", startTime: "09:00" }),
     schedule({ id: "early-b", instructor: "박강사", startTime: "09:00" }),
     schedule({ id: "early-a", instructor: "김강사", startTime: "09:00" }),
@@ -34,7 +35,7 @@ test("schedulesForDate filters the selected date and orders timed schedules firs
     schedulesForDate(schedules, "2026-07-07", ["박강사", "김강사"]).map(
       (item) => item.id,
     ),
-    ["early-b", "early-a", "late", "all-day"],
+    ["early-b", "early-a", "late", "all-day", "early-off"],
   );
 });
 
